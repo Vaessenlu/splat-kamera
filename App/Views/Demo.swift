@@ -2,7 +2,7 @@ import ScanCore
 import SwiftUI
 
 /// Beispieldaten für Bildschirmfotos im Simulator, der keine Kamera hat.
-/// Start mit `-demo liste|neu|auswertung|aufnahme`.
+/// Start mit `-demo liste|neu|auswertung|aufnahme|einstellungen`, dazu `-quer YES` für Querformat.
 enum Demo {
     static var screen: String? { UserDefaults.standard.string(forKey: "demo") }
 
@@ -37,13 +37,20 @@ struct DemoView: View {
     var body: some View {
         switch screen {
         case "neu": NewProjectView { _ in }
+        case "einstellungen": NavigationStack { SettingsView() }
         case "auswertung": NavigationStack { ReviewView(project: Demo.project()) {} }
         case "aufnahme":
             ZStack {
                 LinearGradient(colors: [Color(white: 0.35), Color(white: 0.15)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
                 CaptureHUD(model: model) {}
             }
-            .onAppear { model.demo() }
+            .onAppear {
+                model.demo()
+                guard UserDefaults.standard.bool(forKey: "quer") else { return }
+                for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                }
+            }
         default: ProjectListView()
         }
     }

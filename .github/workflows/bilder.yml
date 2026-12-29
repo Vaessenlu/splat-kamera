@@ -1,0 +1,45 @@
+# Startet die Oberfläche mit Beispieldaten im Simulator und macht Bildschirmfotos. Nur von Hand.
+name: bilder
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  bilder:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen && xcodegen generate
+      - name: Für den Simulator bauen
+        run: |
+          set -o pipefail
+          xcodebuild build -project SplatKamera.xcodeproj -scheme SplatKamera \
+            -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO | xcbeautify --quieter
+      - name: Bildschirmfotos
+        run: |
+          mkdir bilder
+          ID=$(xcrun simctl create Foto "iPhone 18 Pro Max")
+          xcrun simctl bootstatus "$ID" -b
+          xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/SplatKamera.app
+          APP=de.vaessen-visualisation.splatkamera
+          for S in aufnahme neu auswertung einstellungen liste; do
+            xcrun simctl launch --terminate-running-process "$ID" $APP -demo $S -AppleLanguages "(de)" -AppleLocale de_DE
+            sleep 45
+            xcrun simctl io "$ID" screenshot "bilder/$S.png"
+          done
+          xcrun simctl launch --terminate-running-process "$ID" $APP -demo aufnahme -quer YES -AppleLanguages "(de)" -AppleLocale de_DE
+          sleep 45
+          xcrun simctl io "$ID" screenshot bilder/aufnahme-quer.png
+      - name: Absturzberichte
+        if: always()
+        run: cp ~/Library/Logs/DiagnosticReports/SplatKamera* bilder/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bilder
+          path: bilder
+          retention-days: 14

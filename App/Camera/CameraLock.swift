@@ -41,7 +41,11 @@ extension Lens {
     /// Immer das einzelne Objektiv, nie die kombinierte Kamera: Die würde selbst umschalten.
     var device: AVCaptureDevice? { AVCaptureDevice.default(deviceType, for: .video, position: .back) }
 
+    #if targetEnvironment(simulator)
+    static var available: [Lens] { allCases } // der Simulator hat keine Kameras, die Oberfläche soll trotzdem vollständig sein
+    #else
     static var available: [Lens] { allCases.filter { $0.device != nil } }
+    #endif
 }
 
 /// Bildwinkel der Objektive, wie iOS sie für die Fotoeinstellung meldet. Bis zur ersten Messung gilt der Nennwert.
