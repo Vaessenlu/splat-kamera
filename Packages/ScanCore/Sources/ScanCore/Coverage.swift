@@ -235,8 +235,36 @@ public struct SurfaceCoverage: Sendable, Codable {
         return Key(x: Int32(q.x), y: Int32(q.y), z: Int32(q.z))
     }
 
+    /// Auf einer Rastergrenze können schon Millimeter dieselbe Wand auf
+    /// zwei Felder aufteilen. Nur in Tiefenrichtung nachsehen. Die Seiten
+    /// nebeneinander und Flächen mit anderer Ausrichtung bleiben getrennt.
+    private func surfaceKey(_ sample: SurfaceSample) -> Key? {
+        guard let k = key(sample.point) else { return nil }
+        if patches[k] != nil { return k }
+        let n = sample.normal
+        var axis = abs(n.y) > abs(n.x) ? 1 : 0
+        if abs(n.z) > abs(n[axis]) { axis = 2 }
+        let limit = min(0.02, size * 0.25)
+        var nearest = k, best = limit
+        for offset: Int32 in [-1, 1] {
+            let other = Key(x: k.x + (axis == 0 ? offset : 0),
+                            y: k.y + (axis == 1 ? offset : 0),
+                            z: k.z + (axis == 2 ? offset : 0))
+            guard let patch = patches[other] else { continue }
+            let normal = patch.normal
+            guard normal.scanDot(n) > 0.94 else { continue }
+            let delta = sample.point - patch.point
+            let distance = max(abs(delta.scanDot(normal)), abs(delta.scanDot(n)))
+            if distance < best {
+                best = distance
+                nearest = other
+            }
+        }
+        return nearest
+    }
+
     private mutating func note(_ s: SurfaceSample) -> Key? {
-        guard let k = key(s.point) else { return nil }
+        guard let k = surfaceKey(s) else { return nil }
         if patches[k] == nil && patches.count >= Self.maxPatches { return nil }
         patches[k, default: Patch()].pointSum += s.point
         patches[k]!.normalSum += s.normal
@@ -274,8 +302,8 @@ public struct SurfaceCoverage: Sendable, Codable {
         guard let target = selection(in: ring) else {
             return grid.samples(pose: pose).filter { ring.includes($0.point) }
         }
-        return grid.connectedSurface(pose: pose, ring: ring, target: target) { point in
-            guard let k = key(point) else { return false }
+        return grid.connectedSurface(pose: pose, ring: ring, target: target) { sample in
+            guard let k = surfaceKey(sample) else { return false }
             return target.keys.contains(k)
         }
     }
@@ -296,7 +324,7 @@ public struct SurfaceCoverage: Sendable, Codable {
         var seen = Set<Key>()
         var result: [Patch] = []
         for s in measurements(grid: grid, pose: pose, in: ring) {
-            guard let k = key(s.point), target?.keys.contains(k) != false, seen.insert(k).inserted,
+            guard let k = surfaceKey(s), target?.keys.contains(k) != false, seen.insert(k).inserted,
                   let patch = patches[k], patch.normal.scanDot(s.normal) > 0 else { continue }
             result.append(patch)
         }

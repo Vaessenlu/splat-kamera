@@ -28,7 +28,7 @@ extension DepthGrid {
     /// Zusammenhängende Flächen im aktuellen Tiefenbild. Die erste Auswahl
     /// beginnt am Fadenkreuz. Später dienen schon bekannte Flächen als Start.
     func connectedSurface(pose: Pose, ring: RingCoverage, target: TargetSelection,
-                          isKnown: (Vec3) -> Bool) -> [SurfaceSample] {
+                          isKnown: (SurfaceSample) -> Bool) -> [SurfaceSample] {
         let centre = pose.toCamera(ring.centre)
         guard let radius = ring.radius, columns > 1, rows > 1 else { return [] }
         var image = [SurfaceSample?](repeating: nil, count: depths.count)
@@ -58,8 +58,9 @@ extension DepthGrid {
                 let point = pose.toWorld(p), normal = pose.rotation.rotate(n)
                 if normal.y > 0.90 && point.y < ring.centre.y - tolerance { continue }
                 let i = r * columns + c
-                image[i] = SurfaceSample(point: point, normal: normal)
-                if isKnown(point) { queue.append(i) }
+                let sample = SurfaceSample(point: point, normal: normal)
+                image[i] = sample
+                if isKnown(sample) { queue.append(i) }
             }
         }
 

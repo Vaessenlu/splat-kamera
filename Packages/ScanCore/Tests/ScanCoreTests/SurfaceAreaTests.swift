@@ -56,3 +56,35 @@ import Testing
         #expect(abs(c.area(in: nil).total - 3 * 0.01 / 0.8) < 1e-8)
     }
 }
+
+extension SurfaceAreaTests {
+    /// Dieselbe Wand liegt auf einer Rastergrenze. Schon die Umrechnung
+    /// zwischen Kamera- und Raumkoordinaten kann die Tiefe leicht verschieben.
+    @Test func sameWallKeepsItsColourAcrossDepthBoundaries() {
+        var c = SurfaceCoverage(preset: .object)
+        let k = Intrinsics(width: 64, height: 48, focal35mm: 24)
+        for (i, x) in [-0.6, -0.3, 0.0, 0.3, 0.6].enumerated() {
+            let eye = Vec3(x, 0, 0)
+            let pose = look(from: eye, at: Vec3(0, 0, -1.7))
+            let z = i.isMultiple(of: 2) ? -1.703 : -1.697
+            c.addPhoto(from: eye, samples: [.init(point: Vec3(0.02, 0.02, z), normal: Vec3(0, 0, 1))])
+            #expect(k.contains(pose.toCamera(Vec3(0.02, 0.02, z))))
+        }
+        let area = c.area(in: nil)
+        #expect(abs(area.good - 0.0025) < 1e-8)
+        #expect(c.summary(in: nil).good == 1)
+        #expect(c.summary(in: nil).weak == 0)
+        let grid = DepthGrid(columns: 64, rows: 48, depths: Array(repeating: 1.697, count: 64 * 48), intrinsics: k)
+        let visible = c.tiles(grid: grid, pose: .identity, camera: .identity, in: nil, mode: .all)
+        #expect(visible.contains { $0.level == .good })
+    }
+
+    @Test func neighbouringParallelSurfacesStaySeparate() {
+        var c = SurfaceCoverage(preset: .object)
+        c.addSeen([.init(point: Vec3(0.02, 0.02, -1.735), normal: Vec3(0, 0, 1))])
+        c.addPhoto(from: .zero, samples: [.init(point: Vec3(0.02, 0.02, -1.665), normal: Vec3(0, 0, 1))])
+        #expect(c.summary(in: nil).total == 2)
+        #expect(c.summary(in: nil).unseen == 1)
+        #expect(abs(c.area(in: nil).total - 0.005) < 1e-8)
+    }
+}

@@ -219,7 +219,7 @@ struct CaptureHUD: View {
                 HStack {
                     Label("Auf Fotos", systemImage: "square.dashed")
                     Spacer()
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2).padding(.trailing, 24)
                 }
                 .font(.caption.weight(.medium))
                 if area.total > 0 {
