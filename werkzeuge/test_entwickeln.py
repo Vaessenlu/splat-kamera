@@ -16,6 +16,43 @@ else:
 
 
 class Entwicklung(unittest.TestCase):
+    def test_48_mp_schuetzt_vor_zu_kleiner_ausgabe(self):
+        for tiff in (False, True):
+            with self.subTest(tiff=tiff), tempfile.TemporaryDirectory() as ordner:
+                projekt = Path(ordner)
+                foto = dict(number=1, file="1.dng", group="hoch", clockwiseTurns=1, flags=[],
+                            intrinsics=dict(width=8064, height=6048))
+                (projekt / "1.dng").write_bytes(b"Test")
+                (projekt / "session.json").write_text(json.dumps(dict(only48=True, photos=[foto])))
+                aus = projekt / "bilder/hoch" / ("0001.tif" if tiff else "0001.jpg")
+                args = ["entwickeln.py", str(projekt), "--helligkeit", "1"] + (["--tiff"] if tiff else [])
+                with patch("sys.argv", args), patch.object(entwickeln.rawpy, "imread") as lesen:
+                    raw = lesen.return_value.__enter__.return_value
+                    raw.camera_whitebalance = [1, 1, 1, 1]
+                    raw.postprocess.return_value = np.zeros((6, 8, 3), dtype=np.uint16)
+                    with self.assertRaisesRegex(SystemExit, "48 MP.*--ausgabe"):
+                        entwickeln.main()
+                    self.assertFalse(aus.exists())
+                    aus.parent.mkdir(parents=True, exist_ok=True)
+                    Image.new("RGB", (6, 8)).save(aus)
+                    original = aus.read_bytes()
+                    for option in ([], ["--neu"]):
+                        with patch("sys.argv", args + option), self.assertRaisesRegex(SystemExit, "48 MP.*--ausgabe"):
+                            entwickeln.main()
+                        self.assertEqual(aus.read_bytes(), original)
+                    self.assertEqual((projekt / "1.dng").read_bytes(), b"Test")
+
+    def test_48_mp_beruecksichtigt_alte_fotos_und_ausrichtung(self):
+        foto = dict(clockwiseTurns=1, intrinsics=dict(width=8064, height=6048))
+        self.assertEqual(entwickeln.erwartete_groesse(foto, True, 0), (6048, 8064))
+        self.assertIsNone(entwickeln.erwartete_groesse(foto, False, 0))
+        self.assertIsNone(entwickeln.erwartete_groesse(foto, True, 4032))
+        foto["clockwiseTurns"] = 2
+        self.assertEqual(entwickeln.erwartete_groesse(foto, True, 9000), (8064, 6048))
+        foto["intrinsics"] = dict(width=4032, height=3024)
+        self.assertIsNone(entwickeln.erwartete_groesse(foto, True, 0))
+        self.assertIsNone(entwickeln.erwartete_groesse({}, True, 0))
+
     def test_gemischtes_projekt(self):
         with tempfile.TemporaryDirectory() as ordner:
             projekt = Path(ordner) / "Test mit Leerzeichen"

@@ -17,6 +17,28 @@ public enum RawFormat: String, Sendable, Codable, CaseIterable, Identifiable {
         }
     }
     public var is48: Bool { self == .pro48Speed || self == .pro48Balanced }
+
+    /// Die Pixelzahl der gespeicherten Datei prüfen, unabhängig vom Formatnamen.
+    public static func isFullSize(width: Int, height: Int) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        return !overflow && pixels >= 48_000_000
+    }
+
+    /// Ohne verlässliche Maße ist auch keine Projektion auf die Oberfläche möglich.
+    public static func accepts(width: Int, height: Int, only48: Bool) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        return !only48 || isFullSize(width: width, height: height)
+    }
+
+    /// Ein früherer 12-MP-Test ist kein Nachweis für 48 MP. In diesem Fall
+    /// die zweite RAW-Variante versuchen und anschließend die Datei prüfen.
+    public static func preferred48(tested: RawFormat?) -> RawFormat {
+        switch tested {
+        case nil, .pro48Speed: .pro48Speed
+        case .pro48Balanced, .pro12Speed, .bayer12: .pro48Balanced
+        }
+    }
 }
 
 /// Feste Kameraeinstellungen eines Objektivs. Gelten für das ganze Projekt und werden nie automatisch geändert.
@@ -167,6 +189,9 @@ public struct ScanSession: Sendable, Codable, Hashable, Identifiable {
     public var light: LightKind
     public var mode: CaptureMode
     public var lens: Lens
+    /// Bei alten Projekten fehlt diese Vorgabe. Frühere Fotos bleiben erhalten.
+    public var only48: Bool?
+    public var requires48: Bool { only48 == true }
     public var device: String
     public var system: String
     /// Szenenhelligkeit aus dem Einmessen (Zeit x ISO / Blende²); nil = noch nicht eingemessen.

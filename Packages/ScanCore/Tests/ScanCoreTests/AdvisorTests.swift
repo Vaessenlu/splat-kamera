@@ -229,3 +229,31 @@ extension AdvisorTests {
         #expect(try read([0, 5, 10]).level == .weak)
     }
 }
+
+extension AdvisorTests {
+    @Test func fullSizeFramingKeepsTheChosenLensForEverySubject() {
+        for preset in Preset.allCases {
+            for lens in Lens.allCases {
+                let current: Lens = lens == .tele ? .wide : .tele
+                let advice = Advisor.framing(preset: preset, depth: depth, current: current, fullSizeLens: lens)
+                #expect(advice.lens == lens)
+                for other in Lens.allCases where other != lens {
+                    #expect(!advice.reason.contains(other.title))
+                }
+            }
+        }
+        let scan = Advisor.framing(preset: .scanSupplement, depth: nil, fullSizeLens: .wide)
+        #expect(scan.orientation == .landscape && scan.reason.contains("Abstand"))
+        #expect(Advisor.framing(preset: .corridor, depth: nil, fullSizeLens: .tele).orientation == .portrait)
+        #expect(!Preset.scanSupplement.guide.contains("100°"))
+        #expect(!Preset.vehicle.guide.contains("0,5x"))
+    }
+
+    @Test func fullSizeRoomUsesTheActualFieldOfView() {
+        let far = DepthSummary(median: 5, near: 4, far: 6)
+        #expect(Advisor.framing(preset: .room, depth: far, fullSizeLens: .tele).orientation == .portrait)
+        #expect(Advisor.framing(preset: .room, depth: far, fullSizeLens: .wide).orientation == .landscape)
+        let narrow = Advisor.framing(preset: .hall, depth: far, longFOV: [.wide: 20], fullSizeLens: .wide)
+        #expect(narrow.orientation == .portrait)
+    }
+}

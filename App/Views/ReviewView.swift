@@ -10,6 +10,7 @@ struct ReviewView: View {
     @State private var selection: PhotoRecord?
     @State private var working = false
     @State private var warningsOnly = false
+    @State private var separateFiles = 0
     @State private var status: String?
     @State private var zip: URL?
 
@@ -55,6 +56,11 @@ struct ReviewView: View {
         }
         .navigationTitle(s.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            let count = project.separateFileCount
+            if count != separateFiles { zip = nil }
+            separateFiles = count
+        }
         .task(id: s) {
             coverage = nil
             area = SurfaceArea()
@@ -132,6 +138,12 @@ struct ReviewView: View {
                 }
             }
             .monospacedDigit()
+            if separateFiles > 0 {
+                Label("Separat gesicherte DNGs im Ordner „Abweichungen“ · \(separateFiles)", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Text("Die Bildgröße passte nicht oder war unbekannt. Diese Dateien zählen nicht zur Fläche und fehlen in der Bildserie.")
+                    .font(.footnote)
+            }
             if !s.photos.isEmpty {
                 DisclosureGroup {
                     ForEach(PhotoFlag.allCases, id: \.self) { flag in
@@ -243,13 +255,13 @@ struct ReviewView: View {
             Button("Posen-Dateien erzeugen", systemImage: "doc.badge.gearshape") { export() }.disabled(working || s.photos.isEmpty)
             Button("Ordner in „Dateien“ öffnen", systemImage: "folder") { openFolder() }
             if let zip { ShareLink("ZIP teilen", item: zip) }
-            else { Button("Alles als ZIP packen", systemImage: "archivebox") { pack() }.disabled(working || s.photos.isEmpty) }
+            else { Button("Alles als ZIP packen", systemImage: "archivebox") { pack() }.disabled(working || (s.photos.isEmpty && separateFiles == 0)) }
             if working { ProgressView() }
             if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
         } header: { Text("Weitergeben") } footer: {
             Text("Den ganzen Projektordner per USB auf den PC kopieren. Du findest ihn unter „Dateien“ → „Auf meinem iPhone“ → „Splat-Kamera“.")
             if report.raw > 0 {
-                Text("RAW am PC als JPG entwickeln. Für den Bildimport die Fotos aus „bilder“ nehmen. Die kleinen Vorschauen weglassen.")
+                Text("RAW am PC als JPG in voller Größe entwickeln. Für den Bildimport die Fotos aus „bilder“ nehmen. Die kleinen Vorschauen weglassen.")
             } else if report.jpg > 0 {
                 Text("Die JPGs im Ordner „bilder“ sind schon aufrecht und bereit zum Import.")
             }

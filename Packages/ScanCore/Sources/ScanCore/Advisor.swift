@@ -44,47 +44,41 @@ public enum Advisor {
     }
 
     /// - Parameter current: Objektiv der laufenden Serie. Mitten in einer Runde wird kein Wechsel empfohlen.
-    public static func framing(preset: Preset, depth: DepthSummary?, longFOV: [Lens: Double] = [:], current: Lens? = nil) -> FramingAdvice {
+    /// - Parameter fullSizeLens: Für 48 MP gewähltes Objektiv. Hat Vorrang vor früheren Aufnahmen.
+    public static func framing(preset: Preset, depth: DepthSummary?, longFOV: [Lens: Double] = [:],
+                               current: Lens? = nil, fullSizeLens: Lens? = nil) -> FramingAdvice {
         func vertical(_ l: Lens, _ o: ImageOrientation) -> Double {
             let nominal = Intrinsics(width: 4, height: 3, focal35mm: l.nominalFocal35).fovWidth
             let long = longFOV[l] ?? nominal
             return o == .portrait ? long : 2 * atan(0.75 * tan(long * .pi / 360)) * 180 / .pi
         }
         let z = depth?.median
+        let roomLens: Lens = current ?? ((z ?? 0) > 3.2 ? .wide : .ultraWide)
+        let lens = fullSizeLens ?? (preset == .room ? roomLens : preset.defaultLens)
         switch preset {
         case .scanSupplement:
-            return FramingAdvice(lens: .ultraWide, orientation: .landscape,
-                                 reason: "0,5x quer: rund 100° horizontal, passend zum Scanner")
+            let reason: String = switch lens {
+            case .wide: "Bei 1x quer halten und für mehr Übersicht den Abstand vergrößern."
+            case .tele: "Quer halten und mit mehr Abstand beginnen. Die Bilder großzügig überlappen lassen."
+            case .ultraWide: "Quer halten und die Bilder großzügig überlappen lassen."
+            }
+            return FramingAdvice(lens: lens, orientation: .landscape, reason: reason)
         case .corridor:
-            return FramingAdvice(lens: .ultraWide, orientation: .portrait,
-                                 reason: "Hochkant: Boden und Decke zusammen im Bild")
-        case .room:
-            if current.map({ $0 != .ultraWide }) ?? (z.map { $0 > 3.2 } ?? false) {
-                let fits = (z ?? 4) >= roomFitDistance(verticalFOV: vertical(.wide, .landscape))
-                return FramingAdvice(lens: .wide, orientation: fits ? .landscape : .portrait,
-                                     reason: "Genug Abstand: 1x zeigt mehr Details")
-            }
-            if let z, z < roomFitDistance(verticalFOV: vertical(.ultraWide, .landscape)) {
-                return FramingAdvice(lens: .ultraWide, orientation: .portrait,
-                                     reason: "Wand sehr nah: hochkant passt der Raum in der Höhe ins Bild")
-            }
-            return FramingAdvice(lens: .ultraWide, orientation: .landscape,
-                                 reason: "0,5x quer: viel Raum und gute Verknüpfung der Bilder")
-        case .hall:
-            let fits = z.map { $0 >= roomFitDistance(verticalFOV: vertical(.wide, .landscape)) } ?? true
-            return FramingAdvice(lens: .wide, orientation: fits ? .landscape : .portrait,
-                                 reason: fits ? "1x quer: große Flächen, viele Details" : "Hochkant: mehr Höhe im Bild")
+            return FramingAdvice(lens: lens, orientation: .portrait, reason: "Hochkant bleibt mehr Platz für Boden und Decke.")
+        case .room, .hall:
+            let fits = z.map { $0 >= roomFitDistance(verticalFOV: vertical(lens, .landscape)) } ?? true
+            return FramingAdvice(lens: lens, orientation: fits ? .landscape : .portrait,
+                                 reason: fits ? "Quer passt mehr vom Raum ins Bild." : "Hochkant erfasst du mehr von der Raumhöhe.")
         case .facade:
-            return FramingAdvice(lens: .wide, orientation: .portrait,
-                                 reason: "Hochkant beim Seitwärtsgehen; nur bei flachen, langen Fassaden quer")
+            return FramingAdvice(lens: lens, orientation: .portrait, reason: "Beim Seitwärtsgehen hochkant halten. Lange, niedrige Fassaden quer aufnehmen.")
         case .outdoor:
-            return FramingAdvice(lens: .wide, orientation: .landscape, reason: "1x quer: weniger Himmel, mehr Umgebung")
+            return FramingAdvice(lens: lens, orientation: .landscape, reason: "Quer bleibt mehr Platz für die Umgebung.")
         case .vehicle:
-            return FramingAdvice(lens: .wide, orientation: .landscape, reason: "1x quer: lange Bildseite entlang des Fahrzeugs")
+            return FramingAdvice(lens: lens, orientation: .landscape, reason: "Die lange Bildseite am Fahrzeug ausrichten.")
         case .person:
-            return FramingAdvice(lens: .wide, orientation: .portrait, reason: "1x hochkant: Person füllt das Bild")
+            return FramingAdvice(lens: lens, orientation: .portrait, reason: "Hochkant die ganze Person ins Bild nehmen.")
         case .object, .detail:
-            return FramingAdvice(lens: .wide, orientation: nil, reason: "Lange Bildseite entlang des Motivs halten")
+            return FramingAdvice(lens: lens, orientation: nil, reason: "Lange Bildseite entlang des Motivs halten")
         }
     }
 

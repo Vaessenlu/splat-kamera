@@ -105,9 +105,12 @@ import SwiftUI
 
     init(_ project: Project) {
         folder = project.folder
-        session = project.session
+        var initial = project.session
+        // Auch beim Fortsetzen älterer Projekte gilt die neue Vorgabe für kommende Fotos.
+        if initial.only48 != false { initial.prefer48(available: RawCapability.fullSizeLenses) }
+        session = initial
         coverage = SurfaceCoverage(preset: project.session.preset)
-        framing = Advisor.framing(preset: project.session.preset, depth: nil)
+        framing = Advisor.framing(preset: initial.preset, depth: nil, fullSizeLens: initial.requires48 ? initial.activeLens : nil)
         #if targetEnvironment(simulator)
         arView = ARView(frame: .zero)
         #else
@@ -127,12 +130,23 @@ import SwiftUI
         tracking = .normal
         pose = Pose(position: Vec3(1.6, 1.4, -1.3), rotation: session.photos[27].pose.rotation)
         depth = DepthSummary(median: 2, near: 1.4, far: 4)
-        framing = Advisor.framing(preset: session.preset, depth: depth, current: .wide)
+        framing = Advisor.framing(preset: session.preset, depth: depth, current: .wide, fullSizeLens: session.requires48 ? lens : nil)
         advice = Advisor.next(preset: session.preset, pose: pose, shots: session.photos.map(\.pose), depth: depth, sensor: sensor)
     }
 
     var project: Project { Project(folder: folder, session: session) }
     var lens: Lens { session.activeLens }
+    var selectableLenses: [Lens] {
+        guard session.requires48 else { return Lens.available }
+        if session.preset == .scanSupplement, !session.photos.isEmpty { return [lens] }
+        return RawCapability.fullSizeLenses
+    }
+
+    private var tryBalanced = Set<Lens>()
+    var rawFormat: RawFormat {
+        if session.requires48, tryBalanced.contains(lens) { return .pro48Balanced }
+        return RawCapability.format(lens, only48: session.requires48)
+    }
     var lock: LockRecord? { session.lock(lens) }
     var landscape: Bool { turns % 2 == 0 }
 
@@ -144,7 +158,7 @@ import SwiftUI
 
     private var sensor: Intrinsics {
         if session.mode == .walk, let s = lastInfo?.sensor { return s.scaled(toWidth: 4032, height: 3024) }
-        let big = RawCapability.format(lens).is48
+        let big = rawFormat.is48
         return LensFOV.intrinsics(lens, width: big ? 8064 : 4032, height: big ? 6048 : 3024)
     }
 
@@ -153,6 +167,10 @@ import SwiftUI
     func open() async {
         guard await RawCamera.requestAccess() else { phase = .failed(CameraError.noPermission.localizedDescription); return }
         guard ARWorldTrackingConfiguration.isSupported else { phase = .failed("ARKit wird auf diesem Gerät nicht unterstützt."); return }
+        if session.requires48, !RawCapability.fullSizeLenses.contains(lens) {
+            phase = .failed("Keine Kamera mit 48 MP verfügbar. Bitte den Kamerazugriff prüfen.")
+            return
+        }
         let stored = await DiskWriter.shared.loadCoverage(in: folder)
         guard !closed else { return }
         motion.start()
@@ -461,7 +479,8 @@ import SwiftUI
 
     /// Empfehlungen erst wechseln, wenn sie 1,5 Sekunden stabil sind. Sonst springen sie beim Schwenken hin und her.
     private func updateFraming(_ time: TimeInterval) {
-        let f = Advisor.framing(preset: session.preset, depth: depth, longFOV: LensFOV.all, current: session.activePhotos.last?.lens)
+        let f = Advisor.framing(preset: session.preset, depth: depth, longFOV: LensFOV.all, current: session.activePhotos.last?.lens,
+                                fullSizeLens: session.requires48 ? lens : nil)
         if f == framing { framingCandidate = nil }
         else if framingCandidate?.0 != f { framingCandidate = (f, time) }
         else if let c = framingCandidate, time - c.1 > 1.5 {
@@ -669,6 +688,7 @@ import SwiftUI
 
     func setMode(_ m: CaptureMode) {
         guard phase == .live, !busy else { return }
+        guard !session.requires48 || m == .raw else { return }
         session.mode = m
         if m == .raw { autoShoot = false }
         Task { await save() }
@@ -676,6 +696,7 @@ import SwiftUI
 
     func setRaw(_ l: Lens) {
         guard phase == .live, !busy else { return }
+        guard selectableLenses.contains(l) else { return }
         session.lens = l
         setMode(.raw)
         if let r = session.lock(l), r.time > l.daylightShutter * 6 { say("\(l.deviceTitle) bei diesem Licht: abstützen oder Stativ benutzen", .warning) }
@@ -764,6 +785,10 @@ import SwiftUI
 
     func shutter() {
         guard !viewingMap, !viewingOptions, !confirmingDeletion else { return }
+        guard !session.requires48 || (session.mode == .raw && rawFormat.is48 && RawCapability.fullSizeLenses.contains(lens)) else {
+            say("Für diese Aufnahme sind 48 MP erforderlich.", .problem)
+            return
+        }
         switch phase {
         case .live:
             guard tracking == .normal else { say("Erst Position finden lassen", .warning); return }
@@ -901,7 +926,7 @@ import SwiftUI
                 a = try await raw.apply(r)
             }
             applied = a
-            try await raw.prepare(RawCapability.format(lens))
+            try await raw.prepare(rawFormat)
             phase = .station
             if let map = stationMap, session.photos.count % 5 == 0 {
                 let folder = folder
@@ -915,7 +940,7 @@ import SwiftUI
 
     private func shootStation() async throws {
         guard let r = session.lock(lens), applied != nil else { throw CameraError.setup }
-        let format = RawCapability.format(lens)
+        let format = rawFormat
         let blur = try await waitUntilStill(time: r.time, limit: .seconds(2))
         let t = motion.uprightTurns ?? turns
         turns = t
@@ -925,6 +950,17 @@ import SwiftUI
                                                 speed: stationSpeed, elapsed: ProcessInfo.processInfo.systemUptime - stationTime,
                                                 turnedDegrees: b.turnedDegrees, inSeries: stationShots > 0, motionOK: motionSample != nil)
         let shot = try await raw.shoot(format, clockwiseTurns: t)
+        guard RawFormat.accepts(width: shot.width, height: shot.height, only48: session.requires48) else {
+            // Das Original bleibt erhalten. Keine Nummer, Position oder Fläche für dieses Foto vergeben.
+            let file = "Abweichungen/\(UUID().uuidString).dng"
+            try await DiskWriter.shared.write(shot.data, to: folder.appending(path: file))
+            let size = shot.width > 0 && shot.height > 0 ? "\(shot.width) × \(shot.height)" : "Größe unbekannt"
+            let retry = session.requires48 && format == .pro48Speed
+            if retry { tryBalanced.insert(lens) }
+            series = false
+            let hint = retry ? "Erneut auslösen. iOS kann die Belichtung ändern." : "Bitte den Kameratest starten."
+            throw CameraError.rejected("\(size). DNG separat gesichert. \(hint)")
+        }
         stationShots += 1
 
         let group = PhotoRecord.groupName(mode: .raw, format: shot.is48 ? format : .bayer12, lens: lens,

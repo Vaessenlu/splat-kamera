@@ -31,7 +31,7 @@ struct SaveProfileButton: View {
                         if let error { Text(error).foregroundStyle(.orange) }
                     } header: { Text("Name") }
                     Section {
-                        ProfileValues(mode: session.mode, lens: session.activeLens, light: session.light, lock: session.lock(session.activeLens))
+                        ProfileValues(mode: session.mode, lens: session.activeLens, light: session.light, lock: session.lock(session.activeLens), only48: session.requires48)
                     } footer: {
                         Text("Die App speichert die Werte für jedes Objektiv. Beim nächsten Projekt kannst du den Fokus übernehmen oder neu scharfstellen.")
                     }
@@ -60,6 +60,7 @@ struct ProfileSection: View {
     @Environment(ProjectStore.self) private var store
     @Binding var selection: UUID?
     @Binding var keepFocus: Bool
+    let fullSizeLens: Lens?
     @State private var deleting = false
     @State private var error: String?
 
@@ -73,7 +74,8 @@ struct ProfileSection: View {
             }
             .onChange(of: selection) { keepFocus = false; error = nil }
             if let p = profile {
-                ProfileValues(mode: p.mode, lens: p.activeLens, light: p.light, lock: p.lock(p.activeLens))
+                let lens = fullSizeLens ?? p.activeLens
+                ProfileValues(mode: p.mode, lens: lens, light: p.light, lock: p.lock(lens), only48: fullSizeLens != nil)
                 if p.hasFocus { Toggle("Fokus übernehmen", isOn: $keepFocus) }
                 Button("Profil löschen", systemImage: "trash", role: .destructive) { deleting = true }
                     .confirmationDialog("Profil „\(p.name)“ löschen?", isPresented: $deleting, titleVisibility: .visible) {
@@ -101,9 +103,10 @@ private struct ProfileValues: View {
     let lens: Lens
     let light: LightKind
     let lock: LockRecord?
+    let only48: Bool
 
     var body: some View {
-        LabeledContent("Profilvorgabe", value: "\(RawCapability.title(mode, lens: lens)) · \(lens.deviceTitle)")
+        LabeledContent("Profilvorgabe", value: "\(only48 ? "RAW 48 MP" : RawCapability.title(mode, lens: lens)) · \(lens.deviceTitle)")
         if let r = lock {
             Text("\(Theme.shutter(r.time)) s · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture))")
                 .monospacedDigit()

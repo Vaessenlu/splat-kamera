@@ -4,12 +4,20 @@ iPhone-App zum Fotografieren für Gaussian Splatting. Für iPhone 18 Pro Max und
 
 - **Zeigt im Raum, wo schon fotografiert wurde:** kleine Kamerapyramiden an jeder Aufnahmestelle, dazu eine Karte und farbige Flächen (rot = noch kein Foto, gelb = zu wenig, grün = gut).
 - **Merkt sich Kameraeinstellungen je Umgebung.** Einmal einmessen und die Zielwerte für Weißabgleich, ISO, Verschlusszeit, Blende, Fokus und Objektiv als Profil speichern.
-- **RAW mit 48 MP** als Ziel am 18 Pro Max für 0,5x, 1x und 4x. Beim 15 Pro Max sind es 48 MP an der Hauptkamera und 12 MP bei 0,5x und 5x. Die App prüft die gemeldete Bildgröße, Zeit, ISO und Blende. Die Kombination muss auf dem iPhone getestet werden.
+- **Nur 48 MP** ist bei jeder neuen Aufnahme eingeschaltet, auch bei **Scan ergänzen**. Auf dem 15 Pro Max kommt dafür nur die Hauptkamera (1x) infrage. Die App prüft vorab die verfügbaren Objektive und nach dem Foto die von iOS gemeldete RAW-Größe. Ob 48 MP und feste Werte zusammen möglich sind, muss auf dem Gerät getestet werden.
 - **Sagt, was zu tun ist:** Objektiv, quer oder hochkant, wie weit bis zum nächsten Foto, zu weit weg, nur gedreht, Motiv außerhalb der Schärfe.
+
+## Volle Auflösung
+
+Mit **Nur 48 MP** zählen ausschließlich DNGs mit mindestens 48 Millionen Pixeln zur Serie. Zu kleine oder unklare Dateien bleiben im Projekt unter `Abweichungen/`. Sie erhalten keine Bildnummer und gehen weder in die Abdeckung noch in den Export der Kamerapositionen ein. Das Projekt-ZIP enthält auch diese Originale. Es wird nichts hochgerechnet. Bei älteren Projekten gilt die Vorgabe beim Fortsetzen für neue Bilder. Die bisherigen Fotos bleiben unverändert.
+
+Der Kameratest prüft Auflösung und feste Belichtung getrennt. Bei 48 MP hat die Auflösung Vorrang. Hält das iPhone die Belichtung nicht ein, wird das Bild markiert. Ist der erste Versuch zu klein, kann die App beim nächsten Auslösen eine zweite 48-MP-Einstellung verwenden. Dabei darf iOS die Belichtung ändern.
 
 ## Zwei Aufnahmearten
 
-| | Rundgang | RAW 48 MP |
+Wer kleinere Bilder ausdrücklich zulassen möchte, kann **Nur 48 MP** vor Projektstart ausschalten. Erst dann ist der Rundgang auswählbar.
+
+| | Rundgang | RAW |
 |---|---|---|
 | Bild | JPG, 12 MP | DNG, bis 48 MP |
 | Objektiv | nur 1x | 0,5x, 1x, 4x oder 5x je Gerät |
@@ -23,9 +31,9 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
 
 | Motiv | Objektiv | Haltung |
 |---|---|---|
-| Scan ergänzen | 0,5x | **quer: rund 100° horizontal, wie beim Scanner** (hochkant nur etwa 86°) |
-| Raum | 0,5x, bei viel Platz 1x | quer; sehr nah an der Wand hochkant |
-| Flur, Treppe, WC | 0,5x | hochkant |
+| Scan ergänzen | 1x am 15 Pro Max, sonst auch 0,5x bei 48 MP | quer, bei 1x mehr Abstand, durchgehend dasselbe Objektiv |
+| Raum | 1x oder 0,5x bei 48 MP | quer, sehr nah an der Wand hochkant |
+| Flur, Treppe, WC | 1x oder 0,5x bei 48 MP | hochkant |
 | Halle, Außenbereich, Fahrzeug | 1x | quer |
 | Fassade, Person | 1x | hochkant |
 | Objekt, Detail | 1x | lange Seite entlang des Motivs |
@@ -46,6 +54,8 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
    python werkzeuge/entwickeln.py <Projektordner>
    ```
 
+   Für zusätzliche Detailaufnahmen die JPGs aus einer Serie in voller Größe verwenden. Dafür das Skript ohne `--breite` aufrufen. Bei einer 48-MP-Serie prüft es dann auch die Größe schon vorhandener Ausgaben. Falls sie kleiner sind, mit `--ausgabe Bilder-neu` in einen frischen Ordner entwickeln.
+
    Für 16-Bit-TIFF zusätzlich `pip install tifffile` und dann `python werkzeuge/entwickeln.py <Projektordner> --tiff`. Mit `--breite 4032` die lange Bildseite begrenzen. Die angepassten Posen stehen unter `export-angepasst/`. Bei einem separaten Bildordner mit `--ausgabe` werden auch die Rundgang-JPGs dorthin kopiert. Die DNGs bleiben unverändert.
 
 ## Vorgaben anpassen
@@ -54,7 +64,7 @@ Das Livebild bleibt beim Wählen einer Vorlage und beim Einstellen der Kamera si
 
 **Übernehmen** behält die Änderungen für das Projekt. **Abbrechen** verwirft den Entwurf. Während der Aufnahme pausiert die Raumverfolgung für die Vorschau unter **Mehr**. Bleib bis zur Rückkehr des Suchers am selben Ort. Die Vorschau speichert kein Foto. Helligkeit und Farben eines später entwickelten RAW-Fotos können abweichen.
 
-- Unter **Neue Aufnahme → Deine Kamera** Aufnahmeart und Objektiv auswählen. Die Empfehlung darunter bleibt als Orientierung sichtbar. Im Rundgang steht nur die Hauptkamera zur Verfügung. 0,5x oder Tele wechselt zu RAW.
+- Unter **Neue Aufnahme → Deine Kamera** das Objektiv auswählen. Die Empfehlung darunter berücksichtigt die Auswahl bei 48 MP. Für **Scan ergänzen** bleibt das Objektiv bei 48 MP ab dem ersten Bild gleich.
 - **Kamerawerte anpassen** öffnet die Einstellungen für das gewählte Objektiv. ISO, Verschlusszeit, Farbtemperatur, Tönung und Fokus einzeln einstellen. Eine feste Blende wird nur angezeigt. Bei verstellbarer Blende bietet die App den vom Gerät gemeldeten Bereich an.
 - Werte ohne eigene Vorgabe stammen aus dem Profil oder der Lichtmessung. Vor dem Start kann jedes Objektiv separat angepasst werden. **Zurücksetzen → Übernehmen** holt seine Vorgaben zurück. Das gespeicherte Profil bleibt unverändert.
 - Auch beim Einmessen und während der Aufnahme unter **Mehr** kannst du die Werte anpassen. Bei RAW prüft die Kamera sie beim nächsten Foto. Falls das Gerät eine Kombination ablehnt oder die Datei andere Werte enthält, zeigt die App einen Hinweis.

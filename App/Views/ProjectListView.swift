@@ -55,7 +55,8 @@ struct ProjectListView: View {
         .fullScreenCover(item: $capturing, onDismiss: {
             guard let id = showReview else { return }
             showReview = nil
-            if store.projects.contains(where: { $0.id == id && !$0.session.photos.isEmpty }), path.last != id {
+            if let p = store.projects.first(where: { $0.id == id }), path.last != id,
+               !p.session.photos.isEmpty || p.separateFileCount > 0 {
                 path = [id]
             }
         }) { CaptureView(project: $0) }
@@ -107,7 +108,13 @@ struct NewProjectView: View {
     @State private var light = LightKind.lamps
     @State private var profileID: UUID?
     @State private var keepFocus = false
-    @State private var setup = CaptureSetup(preset: .room)
+    @State private var only48 = true
+    @State private var setup: CaptureSetup = {
+        var initial = CaptureSetup(preset: .room)
+        initial.prefer48(available: RawCapability.fullSizeLenses)
+        return initial
+    }()
+    private var lenses: [Lens] { only48 ? RawCapability.fullSizeLenses : Lens.available }
     private var profile: CameraProfile? { store.profiles.first { $0.id == profileID } }
 
     @State private var preview = CaptureModel.SettingsPreview()
@@ -128,13 +135,25 @@ struct NewProjectView: View {
 
     private var cameraChoice: some View {
         Section {
-            Picker("Aufnahmeart", selection: $setup.mode) {
-                Text("Rundgang").tag(CaptureMode.walk)
-                Text("RAW").tag(CaptureMode.raw)
-            }.pickerStyle(.segmented)
-            Picker("Objektiv", selection: Binding(get: { setup.activeLens }, set: { setup.select($0) })) {
-                ForEach(Lens.available) { l in Text(l.deviceTitle).tag(l) }
-            }.pickerStyle(.segmented)
+            Toggle("Nur 48 MP · RAW", isOn: $only48)
+                .onChange(of: only48) {
+                    if only48 { setup.prefer48(available: lenses) }
+                }
+            if !only48 {
+                Picker("Aufnahmeart", selection: $setup.mode) {
+                    Text("Rundgang").tag(CaptureMode.walk)
+                    Text("RAW").tag(CaptureMode.raw)
+                }.pickerStyle(.segmented)
+            }
+            if lenses.isEmpty {
+                Text("Kein Objektiv mit 48 MP verfügbar.").foregroundStyle(.orange)
+            } else if lenses.count == 1, let l = lenses.first {
+                LabeledContent("Objektiv", value: l.deviceTitle)
+            } else {
+                Picker("Objektiv", selection: Binding(get: { setup.activeLens }, set: { setup.select($0) })) {
+                    ForEach(lenses) { l in Text(l.deviceTitle).tag(l) }
+                }.pickerStyle(.segmented)
+            }
             Button(setup.current.isEmpty ? "Kamerawerte anpassen" : "Kamerawerte ändern", systemImage: "slider.horizontal.3") {
                 draft = setup.current
                 editing = true
@@ -152,7 +171,15 @@ struct NewProjectView: View {
         } header: {
             Text("Deine Kamera")
         } footer: {
-            if setup.mode == .walk {
+            if only48 {
+                if preset == .scanSupplement {
+                    Text("Quer halten. Nach dem ersten Foto bleibt das Objektiv für diese Serie gleich.")
+                }
+                if lenses == [.wide] {
+                    Text("Nur die Hauptkamera liefert hier 48 MP. Für mehr Bildausschnitt etwas zurückgehen.")
+                }
+                Text("Die App prüft jedes Foto. Kleinere Dateien bleiben separat im Ordner „Abweichungen“.")
+            } else if setup.mode == .walk {
                 Text("Rundgang nutzt 1x. Bei einem anderen Objektiv wechselt die App zu RAW.")
             } else {
                 Text("\(RawCapability.title(.raw, lens: setup.activeLens)) als Ziel. Die Datei wird nach dem Foto geprüft.")
@@ -171,7 +198,10 @@ struct NewProjectView: View {
                     projectForm
                 }
             }
-            .onChange(of: profileID) { setup = CaptureSetup(preset: preset, profile: profile) }
+            .onChange(of: profileID) {
+                setup = CaptureSetup(preset: preset, profile: profile)
+                if only48 { setup.prefer48(available: lenses) }
+            }
             .navigationTitle(editing ? "Kamera " + setup.activeLens.deviceTitle : "Neue Aufnahme")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -187,7 +217,7 @@ struct NewProjectView: View {
                             editing = false
                         } else { finish(create: true) }
                     }
-                    .disabled(!preview.ready)
+                    .disabled(!preview.ready || !lenses.contains(setup.activeLens))
                 }
             }
             .disabled(leaving)
@@ -205,7 +235,7 @@ struct NewProjectView: View {
             try? await Task.sleep(for: .milliseconds(150))
             do {
                 let p = try store.create(name: name, preset: preset, light: light, profile: profile,
-                                         keepFocus: keepFocus, setup: setup)
+                                         keepFocus: keepFocus, setup: setup, only48: only48)
                 dismiss()
                 start(p)
             } catch { store.message = error.localizedDescription; dismiss() }
@@ -215,7 +245,7 @@ struct NewProjectView: View {
     private var projectForm: some View {
         Form {
             if !store.profiles.isEmpty {
-                ProfileSection(selection: $profileID, keepFocus: $keepFocus)
+                ProfileSection(selection: $profileID, keepFocus: $keepFocus, fullSizeLens: only48 ? setup.activeLens : nil)
             }
             Section("Was nimmst du auf?") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
@@ -227,6 +257,7 @@ struct NewProjectView: View {
                             if profile == nil {
                                 setup.mode = p.defaultMode
                                 setup.select(p.defaultLens)
+                                if only48 { setup.prefer48(available: lenses) }
                             }
                         } label: {
                             VStack(spacing: 6) {
@@ -246,10 +277,10 @@ struct NewProjectView: View {
             }
             cameraChoice
             Section("Empfehlung für \(preset.title)") {
-                let f = Advisor.framing(preset: preset, depth: nil)
+                let f = Advisor.framing(preset: preset, depth: nil, fullSizeLens: only48 ? setup.activeLens : nil)
                 LabeledContent("Objektiv", value: f.lens.deviceTitle)
                 LabeledContent("Haltung", value: f.orientation?.title ?? "entlang des Motivs")
-                LabeledContent("Aufnahmeart", value: RawCapability.title(preset.defaultMode, lens: f.lens))
+                LabeledContent("Aufnahmeart", value: only48 ? "RAW 48 MP" : RawCapability.title(preset.defaultMode, lens: f.lens))
                 Text(preset.guide).font(.callout).foregroundStyle(.secondary)
             }
             if profile == nil {

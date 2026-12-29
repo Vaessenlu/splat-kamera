@@ -3,8 +3,7 @@ import Observation
 import ScanCore
 import UIKit
 
-/// Prüft auf dem echten Gerät, welches RAW-Format die festen Belichtungswerte einhält.
-/// Apple dokumentiert das nur für 12 MP; App-Hersteller berichten, dass es ab dem iPhone 18 Pro auch mit 48 MP geht.
+/// Prüft auf dem Gerät die gelieferte Auflösung und die festen Belichtungswerte getrennt.
 @MainActor @Observable final class CameraTest {
     private(set) var running = false
     private(set) var progress = 0.0
@@ -19,6 +18,7 @@ import UIKit
         var megabytes: Double?
         var seconds: Double?
         var passed = false
+        var fullSize = false
         var error: String?
         var permanent = false // das Objektiv kann es grundsätzlich nicht
     }
@@ -72,11 +72,14 @@ import UIKit
                                        temperature: m.temperature, tint: m.tint, previous: nil).0
         var rows: [Row] = []
         var chosen: RawFormat?
+        var fullSizeChoice: RawFormat?
+        var unclear48 = false
         var unclear = false // technischer Fehler, keine Aussage über das Format
         let formats = Self.order.filter { !$0.is48 || lens.firstRawFormat(on: DeviceInfo.model).is48 }
         for (n, format) in formats.enumerated() {
             progress = start + share * Double(n) / Double(formats.count)
             var ok = true
+            var bothFullSize = format.is48
             for (timeFactor, isoFactor) in Self.offsets {
                 var r = base
                 r.time = base.time * timeFactor
@@ -89,17 +92,37 @@ import UIKit
                     if row.error != nil, chosen == nil { unclear = true }
                 }
                 ok = ok && row.passed
+                bothFullSize = bothFullSize && row.fullSize
+                if format.is48, !row.permanent,
+                   row.error != nil || (row.width ?? 0) <= 0 || (row.height ?? 0) <= 0 {
+                    unclear48 = true
+                }
                 rows.append(row)
             }
-            lines.append("\(lens.deviceTitle) \(format.title): \(ok ? "in Ordnung" : "nicht eingehalten")")
+            if bothFullSize && fullSizeChoice == nil { fullSizeChoice = format }
+            let result = ok ? "in Ordnung" : (bothFullSize ? "48 MP zweimal erreicht, Belichtung nicht bestätigt" : "nicht eingehalten")
+            lines.append("\(lens.deviceTitle) \(format.title): \(result)")
             if ok, chosen == nil { chosen = format }
         }
         try Task.checkCancellation()
+        // Wenn möglich beides einhalten. Bei reiner Auflösungswahl reicht der
+        // Nachweis aus beiden Bildern, auch wenn z. B. die ISO abgewichen ist.
+        if let chosen, chosen.is48 { fullSizeChoice = chosen }
+        if let fullSizeChoice {
+            RawCapability.store48(fullSizeChoice, for: lens)
+            if fullSizeChoice != chosen || unclear {
+                lines.append("\(lens.deviceTitle) bei Vorrang für 48 MP → \(fullSizeChoice.title)")
+            }
+        } else if !unclear48 {
+            RawCapability.store48(nil, for: lens)
+        } else {
+            lines.append("\(lens.deviceTitle) · 48 MP nicht sicher prüfbar. Bitte erneut testen.")
+        }
         if unclear {
             lines.append("\(lens.deviceTitle): nicht eindeutig, bitte Test wiederholen")
         } else if let chosen {
             RawCapability.store(chosen, for: lens)
-            lines.append("\(lens.deviceTitle) → \(chosen.title)")
+            lines.append("\(lens.deviceTitle) mit den geprüften Werten → \(chosen.title)")
         } else { lines.append("\(lens.deviceTitle): kein Format hielt die Werte ein") }
         return rows
     }
@@ -113,6 +136,7 @@ import UIKit
             let s = try await camera.shoot(format, clockwiseTurns: 0)
             row.seconds = (ContinuousClock.now - t0) / .seconds(1)
             row.width = s.width; row.height = s.height
+            row.fullSize = s.is48
             row.time = s.time; row.iso = s.iso; row.aperture = s.aperture
             row.baselineExposure = s.baselineExposure
             row.megabytes = Double(s.data.count) / 1e6

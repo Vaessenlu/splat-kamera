@@ -285,10 +285,17 @@ struct CaptureHUD: View {
             if model.phase == .station {
                 Button("Weiter", systemImage: "arrow.right") { model.leaveStation() }
                     .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(model.busy)
+            } else if model.session.requires48, model.selectableLenses.count == 1 {
+                Text("RAW 48 MP · \(model.lens.deviceTitle)")
+                    .font(.subheadline.bold()).padding(.horizontal, 14).frame(minHeight: 38)
+                    .background(.black.opacity(0.65), in: .capsule)
             } else {
-                chip("Rundgang", on: model.session.mode == .walk) { model.setMode(.walk) }
-                ForEach(Lens.available) { l in
-                    chip("RAW \(l.deviceTitle)", on: model.session.mode == .raw && model.lens == l) { model.setRaw(l) }
+                if !model.session.requires48 {
+                    chip("Rundgang", on: model.session.mode == .walk) { model.setMode(.walk) }
+                }
+                ForEach(model.selectableLenses) { l in
+                    chip(model.session.requires48 ? "48 MP \(l.deviceTitle)" : "RAW \(l.deviceTitle)",
+                         on: model.session.mode == .raw && model.lens == l) { model.setRaw(l) }
                 }
             }
         }
@@ -408,7 +415,7 @@ struct CaptureOptions: View {
                         LabeledContent("Weißabgleich", value: "\(Int(r.temperature.rounded())) K")
                         LabeledContent("Fokus", value: focusText(r))
                     }
-                    if model.session.mode == .raw { LabeledContent("Format", value: RawCapability.format(model.lens).title) }
+                    if model.session.mode == .raw { LabeledContent("Format", value: model.rawFormat.title) }
                     CurrentCameraButton(model: model)
                     SaveProfileButton(session: model.session)
                     Button("Neu scharfstellen", systemImage: "scope") { model.refocus(); dismiss() }

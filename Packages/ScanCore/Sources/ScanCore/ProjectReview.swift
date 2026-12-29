@@ -38,7 +38,7 @@ public struct ProjectReview: Sendable {
         for p in session.photos {
             if p.mode == .raw { raw += 1 } else { jpg += 1 }
             // Wie bei der Aufnahme zählt die gelieferte Bildgröße, nicht der RAW-Wunsch.
-            if Double(p.intrinsics.width) * Double(p.intrinsics.height) > 40_000_000 { large += 1 }
+            if RawFormat.isFullSize(width: p.intrinsics.width, height: p.intrinsics.height) { large += 1 }
             lenses[p.lens, default: 0] += 1
             let flags = p.reviewFlags
             for flag in flags { warningCounts[flag, default: 0] += 1 }

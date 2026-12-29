@@ -163,7 +163,7 @@ public enum Preset: String, Sendable, Codable, CaseIterable, Identifiable {
         case .object:
             "Objekt füllt 60–80 % des Bildes. Drei Ringe: tief, mittig, von oben. Zum Schluss ein weiter Ring für die Umgebung."
         case .vehicle:
-            "2–3 m Abstand, drei Ringe: Kniehöhe, Brusthöhe, über Kopf. Der Innenraum ist ein eigenes Projekt mit 0,5x."
+            "So weit zurückgehen, bis das Fahrzeug ins Bild passt. Auf Kniehöhe, Brusthöhe und über Kopf umrunden. Den Innenraum separat aufnehmen."
         case .facade:
             "Gleichmäßiger Abstand, seitlich gehen. Danach zwei Bahnen mit etwa 30° schrägem Blick."
         case .outdoor:
@@ -173,7 +173,7 @@ public enum Preset: String, Sendable, Codable, CaseIterable, Identifiable {
         case .detail:
             "In Stufen herangehen, je Stufe den Abstand etwa halbieren. Mindestens 20 zusammenhängende Fotos."
         case .scanSupplement:
-            "Erstes Foto dort, wo der Scanner stand, dann näher heran. Quer halten: Das ergibt rund 100° horizontal wie beim Scanner. 20–500 Fotos je Bereich."
+            "Quer halten und am bisherigen Scanstandort beginnen. Bei engem Bildausschnitt den Abstand vergrößern. Danach mit überlappenden Fotos näher herangehen."
         }
     }
 

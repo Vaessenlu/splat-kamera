@@ -1,5 +1,6 @@
 @preconcurrency import ARKit
 import Foundation
+@preconcurrency import AVFoundation
 import Observation
 import ScanCore
 
@@ -10,6 +11,11 @@ struct Project: Identifiable, Hashable, Sendable {
 
     static func == (a: Self, b: Self) -> Bool { a.session == b.session && a.folder == b.folder }
     func hash(into h: inout Hasher) { h.combine(session.id) }
+
+    var separateFileCount: Int {
+        let path = folder.appending(path: "Abweichungen").path
+        return (try? FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasSuffix(".dng") }.count) ?? 0
+    }
 
     static let sessionFile = "session.json"
     static let mapFile = "karte.arworldmap"
@@ -109,7 +115,7 @@ actor DiskWriter {
         }.sorted { $0.session.created > $1.session.created }
     }
 
-    func create(name: String, preset: Preset, light: LightKind, profile: CameraProfile? = nil, keepFocus: Bool = false, setup: CaptureSetup) throws -> Project {
+    func create(name: String, preset: Preset, light: LightKind, profile: CameraProfile? = nil, keepFocus: Bool = false, setup: CaptureSetup, only48: Bool) throws -> Project {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmed.isEmpty ? preset.title : trimmed
         let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
@@ -131,6 +137,10 @@ actor DiskWriter {
         }
         guard Lens.available.contains(setup.activeLens) else { throw CameraError.noDevice(setup.activeLens) }
         s.applySetup(setup)
+        s.only48 = only48
+        if only48, !s.prefer48(available: RawCapability.fullSizeLenses) {
+            throw CameraError.rejected("Kein Objektiv mit 48 MP verfügbar.")
+        }
         for l in Lens.available where setup.isEdited(l) {
             guard let base = s.reference(l) else { continue } // ohne Profil erst nach dem Einmessen
             s.setAdjustedLock(try CameraLock.adjusted(base, for: l, with: s.adjustments(l)), for: l)
@@ -181,8 +191,30 @@ enum RawCapability {
         UserDefaults.standard.string(forKey: key(l)).flatMap(RawFormat.init)
     }
 
-    /// Ohne Test gilt der Startwert für dieses Objektiv. Jedes Foto wird geprüft.
-    static func format(_ l: Lens) -> RawFormat { tested(l) ?? l.firstRawFormat(on: DeviceInfo.model) }
+    /// Die Formate sind ein Vorabfilter. Erst die laufende Kamera bestätigt ProRAW.
+    static let fullSizeLenses: [Lens] = Lens.available.filter { lens in
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return lens.firstRawFormat(on: DeviceInfo.model).is48 && lens.device?.formats.contains { f in
+            f.supportedMaxPhotoDimensions.contains { RawFormat.isFullSize(width: Int($0.width), height: Int($0.height)) }
+        } == true
+        #endif
+    }
+
+    static func tested48(_ l: Lens) -> RawFormat? {
+        guard let f = UserDefaults.standard.string(forKey: key(l) + ".48").flatMap(RawFormat.init), f.is48 else { return nil }
+        return f
+    }
+
+    static func store48(_ f: RawFormat?, for l: Lens) {
+        UserDefaults.standard.set(f?.is48 == true ? f?.rawValue : nil, forKey: key(l) + ".48")
+    }
+
+    static func format(_ l: Lens, only48: Bool = false) -> RawFormat {
+        if only48 { return tested48(l) ?? RawFormat.preferred48(tested: tested(l)) }
+        return tested(l) ?? l.firstRawFormat(on: DeviceInfo.model)
+    }
 
     static func title(_ mode: CaptureMode, lens: Lens) -> String {
         mode == .raw && !format(lens).is48 ? "RAW 12 MP" : mode.title

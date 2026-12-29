@@ -23,6 +23,22 @@ from PIL import Image
 TAG_ORIENTATION, TAG_EXIF, TAG_TIME, TAG_ISO, TAG_FNUMBER = 0x0112, 0x8769, 0x829A, 0x8827, 0x829D
 
 
+def erwartete_groesse(foto, nur48, breite):
+    """Die tatsächlich gemeldeten Maße verwenden. Ältere 12-MP-Fotos bleiben erlaubt."""
+    kamera = foto.get("intrinsics") or {}
+    w, h = kamera.get("width", 0), kamera.get("height", 0)
+    if not nur48 or w * h < 48_000_000 or 0 < breite < max(w, h):
+        return None
+    return (h, w) if foto["clockwiseTurns"] % 2 else (w, h)
+
+
+def pruefe_groesse(datei, groesse, erwartet):
+    if erwartet and groesse != erwartet:
+        sys.exit(f"{datei} hat {groesse[0]} × {groesse[1]} Pixel. Für 48 MP erwartet die App "
+                 f"{erwartet[0]} × {erwartet[1]}. Bitte das DNG prüfen und mit --ausgabe Bilder-neu "
+                 "in einen leeren Ordner entwickeln.")
+
+
 def linear(path, weiss):
     """Lineares Bild in Sensorlage (H, B, 3), 0..1. Keine automatische Helligkeit, fester Weißabgleich."""
     with rawpy.imread(str(path)) as raw:
@@ -136,6 +152,7 @@ def main():
     if a.breite < 0:
         p.error("Die Breite muss mindestens 0 sein.")
     sitzung = json.loads((a.projekt / "session.json").read_text(encoding="utf-8"))
+    nur48 = sitzung.get("only48") is True
     fotos = [f for f in sitzung["photos"] if f["file"].lower().endswith(".dng")]
     fehlt = [f["file"] for f in fotos if not (a.projekt / f["file"]).exists()]
     if fehlt:
@@ -150,6 +167,8 @@ def main():
     if alt and a.helligkeit and abs(a.helligkeit - alt["faktor"]) > 1e-6:
         sys.exit("Die vorhandenen Bilder haben eine andere Helligkeit. Bitte zusätzlich --neu angeben.")
     if alt and (alt["breite"], alt["tiff"]) != (a.breite, a.tiff):
+        if nur48 and not a.breite:
+            sys.exit("Für 48 MP in voller Größe bitte mit --ausgabe Bilder-neu in einen leeren Ordner entwickeln.")
         sys.exit("Die vorhandenen Bilder haben eine andere Größe oder ein anderes Format. Bitte --neu oder --ausgabe angeben.")
 
     # Je Gruppe (gleiches Objektiv, gleiche Einstellungen) gilt der Weißabgleich des ersten Fotos für alle.
@@ -174,12 +193,16 @@ def main():
     for i, f in enumerate(fotos, 1):
         aus = ziel / f["group"] / f"{f['number']:04d}{'.tif' if a.tiff else '.jpg'}"
         name = f"{f['group']}/{f['number']:04d}.jpg"
-        if aus.exists() and not a.neu:
+        erwartet = erwartete_groesse(f, nur48, a.breite)
+        if aus.exists() and (not a.neu or erwartet):
             with Image.open(aus) as im:
-                bilder[name] = (aus, *im.size)
-            continue
+                pruefe_groesse(aus, im.size, erwartet)
+                if not a.neu:
+                    bilder[name] = (aus, *im.size)
+                    continue
         aus.parent.mkdir(parents=True, exist_ok=True)
         bild = np.rot90(tonwerte(linear(a.projekt / f["file"], weiss[f["group"]]) * faktor), k=-f["clockwiseTurns"])
+        pruefe_groesse(f["file"], (bild.shape[1], bild.shape[0]), erwartet)
         s = min(1.0, a.breite / max(bild.shape[:2])) if a.breite else 1.0
         if s < 1:
             groesse = (max(1, round(bild.shape[1] * s)), max(1, round(bild.shape[0] * s)))

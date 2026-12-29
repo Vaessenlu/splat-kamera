@@ -16,6 +16,16 @@ public struct CaptureSetup: Sendable {
         rawLens = lens
     }
 
+    /// Bei leerer Liste bleibt RAW aktiv, der Start muss gesperrt bleiben.
+    @discardableResult
+    public mutating func prefer48(available: [Lens]) -> Bool {
+        let choice = activeLens.forFullSize(in: available)
+        mode = .raw
+        guard let choice else { return false }
+        rawLens = choice
+        return true
+    }
+
     public mutating func set(_ value: ManualAdjustments) {
         values[activeLens.rawValue] = value.isEmpty ? nil : value
     }
@@ -24,7 +34,25 @@ public struct CaptureSetup: Sendable {
     var changes: [String: ManualAdjustments]? { values.isEmpty ? nil : values }
 }
 
+private extension Lens {
+    func forFullSize(in available: [Lens]) -> Lens? {
+        if available.contains(self) { return self }
+        return available.contains(.wide) ? .wide : available.first
+    }
+}
+
 extension ScanSession {
+    /// Auch bei fehlender 48-MP-Kamera keinen kleineren Modus zulassen.
+    @discardableResult
+    public mutating func prefer48(available: [Lens]) -> Bool {
+        let choice = activeLens.forFullSize(in: available)
+        only48 = true
+        mode = .raw
+        guard let choice else { return false }
+        lens = choice
+        return true
+    }
+
     public mutating func applySetup(_ setup: CaptureSetup) {
         mode = setup.mode
         lens = setup.rawLens

@@ -12,7 +12,7 @@ struct Shot: Sendable {
     var aperture: Double?
     var baselineExposure: Double?
 
-    var is48: Bool { width * height > 40_000_000 }
+    var is48: Bool { RawFormat.isFullSize(width: width, height: height) }
 }
 
 struct MeterSample: Sendable {
@@ -148,20 +148,46 @@ actor RawCamera {
     // MARK: Aufnahme
 
     func prepare(_ format: RawFormat) throws {
-        output.setPreparedPhotoSettingsArray([try settings(format)], completionHandler: nil)
+        let s = try settings(format)
+        if let e = SKCatch({ self.output.setPreparedPhotoSettingsArray([s], completionHandler: nil) }) {
+            throw CameraError.rejected(e.reason ?? e.name.rawValue)
+        }
     }
 
     /// Für jede Aufnahme ein neues Objekt; Wiederverwenden führt zum Absturz.
     private func settings(_ format: RawFormat) throws -> AVCapturePhotoSettings {
-        guard let d = device, let small = Self.sizes(d).first, let large = Self.sizes(d).last else { throw CameraError.setup }
+        guard let d = device else { throw CameraError.setup }
+        let sizes = Self.sizes(d)
+        let size: CMVideoDimensions
+        if format.is48 {
+            // Nach jedem Kamerawechsel erneut prüfen. Die größte angebotene
+            // Größe kann auf diesem Objektiv auch nur 12 MP betragen.
+            guard session.sessionPreset == .photo, output.isAppleProRAWSupported, output.isAppleProRAWEnabled else {
+                throw CameraError.rejected("48 MP in ProRAW sind mit diesem Objektiv gerade nicht verfügbar.")
+            }
+            let limit = output.maxPhotoDimensions
+            guard let full = sizes.last(where: {
+                $0.width <= limit.width && $0.height <= limit.height
+                    && RawFormat.isFullSize(width: Int($0.width), height: Int($0.height))
+            }) else {
+                throw CameraError.rejected("Dieses Objektiv bietet derzeit keine 48 MP an. Anderes Objektiv wählen oder den Kameratest starten.")
+            }
+            size = full
+        } else {
+            guard let small = sizes.first else { throw CameraError.setup }
+            size = small
+        }
         let bayer = format == .bayer12
         guard let type = output.availableRawPhotoPixelFormatTypes.first(where: {
             bayer ? AVCapturePhotoOutput.isBayerRAWPixelFormat($0) : AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
-        }) else { throw CameraError.noRaw }
+        }) else {
+            if format.is48 { throw CameraError.rejected("Für 48 MP fehlt das ProRAW-Format. Bitte den Kameratest starten.") }
+            throw CameraError.noRaw
+        }
         let s = AVCapturePhotoSettings(rawPixelFormatType: type)
         // Nur `.speed` hält die eingestellte Belichtung ein.
         s.photoQualityPrioritization = format == .pro48Balanced ? .balanced : .speed
-        s.maxPhotoDimensions = format.is48 ? large : small
+        s.maxPhotoDimensions = size
         s.flashMode = .off
         if let p = s.availablePreviewPhotoPixelFormatTypes.first {
             s.previewPhotoFormat = [kCVPixelBufferPixelFormatTypeKey as String: p,
@@ -219,8 +245,15 @@ nonisolated final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate, 
         let dng = photo.metadata[kCGImagePropertyDNGDictionary as String] as? [String: Any]
         func number(_ k: CFString) -> Double? { (exif?[k as String] as? NSNumber)?.doubleValue }
         let size = photo.resolvedSettings.rawPhotoDimensions
+        var width = Int(size.width), height = Int(size.height)
+        // Falls der Rückruf keine Maße liefert, den RAW-Puffer prüfen. Niemals
+        // die Wunschgröße oder die kleine Vorschau als Nachweis verwenden.
+        if (width <= 0 || height <= 0), let buffer = photo.pixelBuffer {
+            width = CVPixelBufferGetWidth(buffer)
+            height = CVPixelBufferGetHeight(buffer)
+        }
         shot = Shot(data: data, thumbnail: photo.previewCGImageRepresentation().flatMap { ImageFiles.thumbnail($0, turns: turns) },
-                    width: Int(size.width), height: Int(size.height),
+                    width: width, height: height,
                     time: number(kCGImagePropertyExifExposureTime),
                     iso: (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue,
                     aperture: number(kCGImagePropertyExifFNumber),
