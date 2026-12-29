@@ -114,6 +114,12 @@ enum CameraLock {
             } else if !variable || plainFallback {
                 // Blende nicht einstellbar: Zeit und ISO auf die vorhandene umrechnen, sonst wäre das Bild zu hell.
                 apertureFixed = false
+                var ap = AVCaptureDevice.currentLensAperture
+                if variable, !f.supportsExposureModeCustom(lensAperture: ap, duration: time, iso: iso) {
+                    // „Alles fest“ ist hier nicht erlaubt: Blende formal auf Automatik, aber ohne Bewegung (1 = steht).
+                    ap = AVCaptureDevice.autoLensAperture
+                    d.autoExposureLensApertureRateLimit = 1
+                }
                 let now = Double(d.lensAperture)
                 if now > 0, r.aperture > 0 {
                     let need = r.time * r.iso * (now * now) / (r.aperture * r.aperture)
@@ -122,9 +128,9 @@ enum CameraLock {
                         time = CMTimeMaximum(CMTime(seconds: need / Double(iso), preferredTimescale: 1_000_000_000), f.minExposureDuration)
                     }
                 }
-                guard f.supportsExposureModeCustom(lensAperture: AVCaptureDevice.currentLensAperture, duration: time, iso: iso)
+                guard f.supportsExposureModeCustom(lensAperture: ap, duration: time, iso: iso)
                 else { throw CameraError.unsupportedCombination }
-                d.setExposureModeCustom(duration: time, iso: iso, completionHandler: { _ in done.hit() })
+                d.setExposureModeCustom(lensAperture: ap, duration: time, iso: iso, completionHandler: { _ in done.hit() })
             } else { throw CameraError.unsupportedCombination }
 
             if d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {

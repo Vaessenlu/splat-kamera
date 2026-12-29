@@ -77,6 +77,7 @@ import SwiftUI
     @ObservationIgnored private var unanchored: [PhotoRecord] = []
     @ObservationIgnored private var stationShots = 0
     @ObservationIgnored private var closed = false
+    @ObservationIgnored private var mapAsked: TimeInterval?
     @ObservationIgnored private var coverageReady = false
     @ObservationIgnored private var covered: [UUID: (Vec3, Set<SurfaceCoverage.Key>)] = [:]
     @ObservationIgnored private var lastDepthTime: TimeInterval = 0
@@ -251,7 +252,8 @@ import SwiftUI
     private func relocalize() {
         phase = .resuming
         resumeIsSlow = false
-        resumeImage = session.activePhotos.last.map { folder.appending(path: $0.thumbnail) }
+        // Nach einer Serie das erste Foto der Stelle zeigen: Nur diese Richtung kennt die gesicherte Karte sicher.
+        resumeImage = (unanchored.first ?? session.activePhotos.last).map { folder.appending(path: $0.thumbnail) }
         stableFrames = 0
         resumeStart = ProcessInfo.processInfo.systemUptime
         let c = ARBridge.configuration()
@@ -326,6 +328,7 @@ import SwiftUI
 
     private func becomeLive() {
         phase = .live
+        mapAsked = nil
         resumeIsSlow = false
         resumeExpected = nil
         stationMap = nil
@@ -553,6 +556,16 @@ import SwiftUI
         switch phase {
         case .live:
             guard tracking == .normal else { say("Erst Position finden lassen", .warning); return }
+            // Ohne brauchbare Karte fände ARKit nach dem RAW-Foto nicht zurück. Nach 8 Sekunden trotzdem erlauben.
+            if session.mode == .raw, !busy, let i = lastInfo, !i.mapReady {
+                let asked = mapAsked ?? i.time
+                mapAsked = asked
+                if i.time - asked < 8 {
+                    say("Raum wird noch erfasst – kurz langsam schwenken, dann zielen und auslösen", .warning)
+                    return
+                }
+            }
+            mapAsked = nil
             run { [self] in session.mode == .walk ? try await shootWalk() : try await shootRaw() }
         case .station:
             run { [self] in try await shootRaw() }

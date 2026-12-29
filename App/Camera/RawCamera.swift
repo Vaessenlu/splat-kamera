@@ -105,6 +105,7 @@ actor RawCamera {
         let f = d.activeFormat
         if f.minLensAperture < f.maxLensAperture {
             let a = min(max(1.8, f.minLensAperture), f.maxLensAperture)
+            d.autoExposureLensApertureRateLimit = 0 // Standard; ARKit-Betrieb kann die Blende angehalten haben
             if f.supportsExposureModeCustom(lensAperture: a, duration: AVCaptureDevice.autoExposureDuration, iso: AVCaptureDevice.autoISO) {
                 d.setExposureModeCustom(lensAperture: a, duration: AVCaptureDevice.autoExposureDuration, iso: AVCaptureDevice.autoISO, completionHandler: nil)
             } else if d.isExposureModeSupported(.continuousAutoExposure) {
