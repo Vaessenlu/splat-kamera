@@ -23,6 +23,11 @@ public struct StepAdvice: Sendable, Hashable {
     public var step: Double             // Zielabstand zum nächsten Foto in Metern
     public var progress: Double         // 0...1 bis zum nächsten Foto
     public var shouldShoot: Bool
+
+    public init(hint: Hint, step: Double, progress: Double, shouldShoot: Bool) {
+        self.hint = hint; self.step = step
+        self.progress = progress; self.shouldShoot = shouldShoot
+    }
 }
 
 public enum Advisor {
