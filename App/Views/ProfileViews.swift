@@ -103,7 +103,7 @@ private struct ProfileValues: View {
     let lock: LockRecord?
 
     var body: some View {
-        LabeledContent("Start mit", value: "\(mode.title) · \(lens.title)")
+        LabeledContent("Start mit", value: "\(RawCapability.title(mode, lens: lens)) · \(lens.deviceTitle)")
         if let r = lock {
             Text("\(Theme.shutter(r.time)) s · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture))")
                 .monospacedDigit()

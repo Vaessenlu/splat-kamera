@@ -16,7 +16,7 @@ enum CameraError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noPermission: "Kein Kamerazugriff. Bitte in den iPhone-Einstellungen erlauben."
-        case .noDevice(let l): "Die Kamera \(l.title) ist auf diesem Gerät nicht vorhanden."
+        case .noDevice(let l): "Die Kamera \(l.deviceTitle) ist auf diesem Gerät nicht vorhanden."
         case .setup: "Die Kamera ließ sich nicht einrichten."
         case .noRaw: "Dieses Objektiv liefert hier kein RAW."
         case .unsupportedCombination: "Die Kamera nimmt diese Kombination aus Blende, Zeit und ISO nicht an."
@@ -30,6 +30,8 @@ enum CameraError: LocalizedError {
 }
 
 extension Lens {
+    var deviceTitle: String { title(on: DeviceInfo.model) }
+
     var deviceType: AVCaptureDevice.DeviceType {
         switch self {
         case .ultraWide: .builtInUltraWideCamera
@@ -59,9 +61,13 @@ enum LensFOV {
 
     static func intrinsics(_ l: Lens, width: Int, height: Int) -> Intrinsics {
         let deg = UserDefaults.standard.double(forKey: key(l))
-        guard deg > 1 else { return Intrinsics(width: width, height: height, focal35mm: l.nominalFocal35) }
+        guard deg > 1 else { return Intrinsics(width: width, height: height, focal35mm: l.nominalFocal35(on: DeviceInfo.model)) }
         let f = Double(width) / 2 / tan(deg * .pi / 360)
         return Intrinsics(width: width, height: height, fx: f, fy: f, cx: Double(width) / 2, cy: Double(height) / 2)
+    }
+
+    static var teleFrameScale: Double {
+        intrinsics(.wide, width: 4, height: 3).fx / intrinsics(.tele, width: 4, height: 3).fx
     }
 
     static var all: [Lens: Double] {

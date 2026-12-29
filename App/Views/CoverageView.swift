@@ -62,7 +62,7 @@ struct CoverageView: View {
             Text("LiDAR · gemessene Flächen")
         } footer: {
             if let radius = ring?.radius {
-                Text("Geschätzter Umkreis um die Mitte von \(radius.formatted(.number.precision(.fractionLength(1...2)))) m.")
+                Text("LiDAR prüft die Flächen im Umkreis von \(radius.formatted(.number.precision(.fractionLength(1...2)))) m. Berührt das Motiv den Hintergrund, kann die Auswahl abweichen.")
             }
             Text("Grün braucht mindestens \(SurfaceCoverage.goodPhotos) Fotos aus unterschiedlichen Richtungen. Noch unsichtbare Seiten fehlen in der Rechnung. RAW-Standorte sind geschätzt.")
         }

@@ -125,9 +125,9 @@ struct NewProjectView: View {
                 }
                 Section("Empfehlung") {
                     let f = Advisor.framing(preset: preset, depth: nil)
-                    LabeledContent("Objektiv", value: f.lens.title)
+                    LabeledContent("Objektiv", value: f.lens.deviceTitle)
                     LabeledContent("Haltung", value: f.orientation?.title ?? "entlang des Motivs")
-                    LabeledContent("Aufnahmeart", value: preset.defaultMode.title)
+                    LabeledContent("Aufnahmeart", value: RawCapability.title(preset.defaultMode, lens: f.lens))
                     Text(preset.guide).font(.callout).foregroundStyle(.secondary)
                 }
                 if profile == nil {

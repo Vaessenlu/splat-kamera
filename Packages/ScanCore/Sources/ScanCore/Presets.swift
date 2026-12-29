@@ -12,6 +12,20 @@ public enum Lens: String, Sendable, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Das iPhone 15 Pro Max hat ein anderes Teleobjektiv. Der Kameratest
+    /// und der tatsächlich gemessene Bildwinkel haben immer Vorrang.
+    public func title(on device: String) -> String {
+        self == .tele && device == "iPhone16,2" ? "5x" : title
+    }
+
+    public func nominalFocal35(on device: String) -> Double {
+        self == .tele && device == "iPhone16,2" ? 120 : nominalFocal35
+    }
+
+    public func firstRawFormat(on device: String) -> RawFormat {
+        device == "iPhone16,2" && self != .wide ? .pro12Speed : .pro48Speed
+    }
+
     /// Für Ordnernamen.
     public var tag: String {
         switch self {

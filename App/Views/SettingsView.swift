@@ -8,7 +8,7 @@ struct SettingsView: View {
         Form {
             Section {
                 ForEach(Lens.available) { l in
-                    LabeledContent(l.title, value: RawCapability.tested(l)?.title ?? "nicht geprüft")
+                    LabeledContent(l.deviceTitle, value: RawCapability.tested(l)?.title ?? "nicht geprüft")
                 }
                 Button(tester.running ? "Test läuft …" : "Kameratest starten", systemImage: "checklist") { tester.start() }.disabled(tester.running)
                 if tester.running { Button("Test abbrechen", role: .cancel) { tester.cancel() } }

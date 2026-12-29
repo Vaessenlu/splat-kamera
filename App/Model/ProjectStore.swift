@@ -53,7 +53,7 @@ actor DiskWriter {
         try? FileManager.default.removeItem(at: root)
         for segment in Set(s.photos.map(\.segment)).sorted() {
             // Die Oberflächenpunkte gehören immer zum aktuellen Abschnitt.
-            let points = segment == s.segment ? (coverage?.patches.values.filter { $0.photos > 0 }.map(\.point) ?? []) : []
+            let points = segment == s.segment ? (coverage?.exportPoints(in: s.ring) ?? []) : []
             for (path, text) in Exporter.files(for: s, segment: segment, points: points) {
                 try write(Data(text.utf8), to: root.appending(path: "abschnitt-\(segment)/\(path)"))
             }
@@ -175,8 +175,12 @@ enum RawCapability {
         UserDefaults.standard.string(forKey: key(l)).flatMap(RawFormat.init)
     }
 
-    /// Ohne Test wird 48 MP mit fester Belichtung versucht; jedes Foto wird danach geprüft.
-    static func format(_ l: Lens) -> RawFormat { tested(l) ?? .pro48Speed }
+    /// Ohne Test gilt der Startwert für dieses Objektiv. Jedes Foto wird geprüft.
+    static func format(_ l: Lens) -> RawFormat { tested(l) ?? l.firstRawFormat(on: DeviceInfo.model) }
+
+    static func title(_ mode: CaptureMode, lens: Lens) -> String {
+        mode == .raw && !format(lens).is48 ? "RAW 12 MP" : mode.title
+    }
 
     static func store(_ f: RawFormat, for l: Lens) { UserDefaults.standard.set(f.rawValue, forKey: key(l)) }
 }

@@ -1,18 +1,18 @@
 # Splat-Kamera
 
-iPhone-App zum Fotografieren für Gaussian Splatting. Entwickelt für das iPhone 18 Pro Max (iOS 27).
+iPhone-App zum Fotografieren für Gaussian Splatting. Für iPhone 18 Pro Max und iPhone 15 Pro Max ab iOS 27. Die Kamera muss auf jedem Gerät geprüft werden.
 
 - **Zeigt im Raum, wo schon fotografiert wurde:** kleine Kamerapyramiden an jeder Aufnahmestelle, dazu eine Karte und farbige Flächen (rot = noch kein Foto, gelb = zu wenig, grün = gut).
 - **Merkt sich Kameraeinstellungen je Umgebung.** Einmal einmessen und die Zielwerte für Weißabgleich, ISO, Verschlusszeit, Blende, Fokus und Objektiv als Profil speichern.
-- **RAW mit 48 MP** als Ziel für 0,5x, 1x und 4x. Die App prüft die gemeldete Bildgröße, Zeit, ISO und Blende. Die Kombination muss auf dem iPhone getestet werden.
+- **RAW mit 48 MP** als Ziel am 18 Pro Max für 0,5x, 1x und 4x. Beim 15 Pro Max sind es 48 MP an der Hauptkamera und 12 MP bei 0,5x und 5x. Die App prüft die gemeldete Bildgröße, Zeit, ISO und Blende. Die Kombination muss auf dem iPhone getestet werden.
 - **Sagt, was zu tun ist:** Objektiv, quer oder hochkant, wie weit bis zum nächsten Foto, zu weit weg, nur gedreht, Motiv außerhalb der Schärfe.
 
 ## Zwei Aufnahmearten
 
 | | Rundgang | RAW 48 MP |
 |---|---|---|
-| Bild | JPG, 12 MP | DNG, 48 MP |
-| Objektiv | nur 1x | 0,5x, 1x, 4x |
+| Bild | JPG, 12 MP | DNG, bis 48 MP |
+| Objektiv | nur 1x | 0,5x, 1x, 4x oder 5x je Gerät |
 | Position | von ARKit je Foto gemessen | geschätzt (letzter Stand + Lagesensor) |
 | Tempo | durchgehend, auf Wunsch automatisch | Raumverfolgung pausiert je Foto kurz |
 | Geeignet für | Hallen, Außenbereiche, Personen, viele Fotos | Räume, Objekte, Fahrzeuge, Details, Scans ergänzen |
@@ -50,11 +50,19 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
 
 ## Abdeckung prüfen
 
-- Bei Objekt, Fahrzeug und Person die Mitte mit dem Fadenkreuz anpeilen und setzen. Die App schätzt die Mitte hinter der gemessenen Oberfläche. Bei Bedarf unter **Mehr** neu setzen.
+- Bei Objekt, Fahrzeug und Person die Mitte mit dem Fadenkreuz anpeilen und setzen. Die App schätzt die Mitte hinter der gemessenen Oberfläche. Sie folgt den zusammenhängenden Flächen beim Umrunden und grenzt Boden, Nachbarobjekte und Wände anhand der Tiefe ab. Langsam gehen und das Motiv im Bild behalten. Bei Spiegelungen, Berührungen oder einer falschen Auswahl unter **Mehr → Mitte neu setzen** erneut zielen. Das aktiviert die Auswahl auch für ältere Projekte.
+- Oben im Sucher zwischen **Lücken**, **Alle** und **Aus** wechseln. Rot markiert sichtbare Stellen ohne Foto, Gelb zeigt fehlende Blickwinkel. **Alle** ergänzt gut fotografierte Flächen in Grün. Die Markierungen bleiben aus den Bilddateien heraus. Während der RAW-Aufnahme oder ohne passende Tiefenmessung sind sie ausgeblendet.
 - Außen im Kreis liegen die unteren, innen die oberen Standorte. Weiß zeigt den aktuellen Blickwinkel, Türkis belegte Richtungen und Gelb die nächste Lücke. Pro Höhe gibt es 30 Felder.
 - Auf die kleine Karte tippen, um Standorte, Blickrichtungen und Flächen zu vergrößern. Die automatische Aufnahme pausiert dabei. In der Auswertung zeigt ein Tipp auf ein Foto dessen Standort in Weiß und vergleicht Zielwerte mit den Angaben in der Datei.
 - Die Prozentzahl gilt nur für die mit LiDAR erkannten Flächen im aktuellen Abschnitt. Bei gesetzter Mitte wird ein geschätzter Umkreis verwendet. Eine ungesehene Rückseite fehlt in der Rechnung. Deshalb immer auch die Ringe prüfen. Grün erfordert mindestens fünf Fotos und 15° zwischen zwei Blickrichtungen.
 - Fotos mit Verwacklungswarnung, unsicherer Ortung oder zu großem Abstand zum Schärfebereich zählen für neue Aufnahmen nicht mit. Bei RAW-Serien zählt nur die erste Aufnahme am Standort. Während des RAW-Fotos pausiert die Tiefenmessung.
+
+## Fotos überprüfen
+
+- Die App prüft die Kanten im verkleinerten Rundgang-JPG. Bei RAW prüft sie die mitgelieferte Vorschau. Die volle Schärfe einer 48-MP-Datei lässt sich daran nicht beurteilen. Ohne klare Kanten oder Vorschau bleibt das Ergebnis offen.
+- Bei RAW bis zur Rückkehr des Kamerabilds ruhig halten. Die App prüft Bewegung und Drehung sowie die Position nach dem Wechsel. Sie warnt auch bei fehlender Karte, alten Messungen und weiteren Fotos einer Serie. Ein Hinweis bedeutet, dass der geschätzte Standort abweichen kann.
+- Ein RAW-Foto zählt erst nach der Wiedererkennung zur Abdeckung. Bei Unschärfe oder unsicherer Position bleibt die Stelle offen. Die Fotos bleiben gespeichert und im Export. Die Automatik im Rundgang pausiert bei einem für die Abdeckung ungeeigneten Bild.
+- In der Auswertung **Nur markierte Fotos** wählen und auf ein Foto tippen. Dort stehen der Grund und das Ergebnis der Schärfeprüfung.
 
 ## Exporte nachprüfen
 

@@ -128,6 +128,7 @@ public struct SurfaceCoverage: Sendable, Codable {
 
     public let size: Double
     public private(set) var patches: [Key: Patch] = [:]
+    private var target: TargetSelection?
 
     public init(size: Double = 0.2) { self.size = size }
 
@@ -159,6 +160,60 @@ public struct SurfaceCoverage: Sendable, Codable {
         for s in samples where ring?.includes(s.point) != false { _ = note(s) }
     }
 
+    /// Erst bei einer eindeutigen Messung die vorherige Auswahl ablösen.
+    /// Die bisherigen Fototreffer bleiben beim erneuten Anpeilen erhalten.
+    public mutating func selectTarget(grid: DepthGrid, pose: Pose, ring: RingCoverage) -> Bool {
+        guard let aim = grid.aimPoint else { return false }
+        let next = TargetSelection(centre: ring.centre, eye: pose.position, surface: pose.toWorld(aim))
+        let samples = grid.connectedSurface(pose: pose, ring: ring, target: next) { _ in false }
+        guard samples.count >= 3 else { return false }
+        target = next
+        reserveSpace(for: ring)
+        for s in samples {
+            if let k = note(s) { target?.keys.insert(k) }
+        }
+        return true
+    }
+
+    private func selection(in ring: RingCoverage?) -> TargetSelection? {
+        guard let target, let ring, (ring.centre - target.centre).scanLength < 0.0001 else { return nil }
+        return target
+    }
+
+    private func measurements(grid: DepthGrid, pose: Pose, in ring: RingCoverage?) -> [SurfaceSample] {
+        guard let ring else { return grid.samples(pose: pose) }
+        guard let target = selection(in: ring) else {
+            return grid.samples(pose: pose).filter { ring.includes($0.point) }
+        }
+        return grid.connectedSurface(pose: pose, ring: ring, target: target) { point in
+            guard let k = key(point) else { return false }
+            return target.keys.contains(k)
+        }
+    }
+
+    public mutating func addSeen(grid: DepthGrid, pose: Pose, in ring: RingCoverage?) {
+        let samples = measurements(grid: grid, pose: pose, in: ring)
+        let selecting = selection(in: ring) != nil
+        for sample in samples {
+            if let k = note(sample), selecting { target?.keys.insert(k) }
+        }
+        if selecting { target?.follow(samples, from: pose.position) }
+    }
+
+    /// Für die Anzeige auf dem Motiv nur jetzt gemessene Stücke verwenden.
+    /// Die Rückseite kann damit nicht durch die Vorderseite durchscheinen.
+    public func visiblePatches(grid: DepthGrid, pose: Pose, in ring: RingCoverage?) -> [Patch] {
+        let target = selection(in: ring)
+        var seen = Set<Key>()
+        var result: [Patch] = []
+        for s in measurements(grid: grid, pose: pose, in: ring) {
+            guard let k = key(s.point), target?.keys.contains(k) != false, seen.insert(k).inserted,
+                  let patch = patches[k], patch.normal.scanDot(s.normal) > 0 else { continue }
+            result.append(patch)
+        }
+        return result
+    }
+
     /// Vor dem Setzen der Mitte kann der Hintergrund das feine Raster füllen.
     /// Bei Platzmangel nur Messpunkte außerhalb des Zielbereichs freigeben.
     public mutating func reserveSpace(for ring: RingCoverage?) {
@@ -180,11 +235,14 @@ public struct SurfaceCoverage: Sendable, Codable {
     @discardableResult
     public mutating func addPhoto(pose: Pose, intrinsics k: Intrinsics, grid: DepthGrid, gridPose: Pose,
                                   in ring: RingCoverage? = nil) -> Set<Key> {
-        let samples = grid.samples(pose: gridPose).filter {
-            ring?.includes($0.point) != false && k.contains(pose.toCamera($0.point))
-        }
+        let samples = measurements(grid: grid, pose: gridPose, in: ring).filter { k.contains(pose.toCamera($0.point)) }
         var hit = touched(from: pose.position, samples: samples)
-        if k.fovWidth > grid.intrinsics.fovWidth + 5 {
+        if selection(in: ring) != nil {
+            // Bei einem Objekt außerhalb des LiDAR-Bildes lassen sich Motiv
+            // und Hintergrund nicht verlässlich unterscheiden.
+            target?.keys.formUnion(hit)
+            target?.follow(samples, from: gridPose.position)
+        } else if k.fovWidth > grid.intrinsics.fovWidth + 5 {
             let extra = outside(pose: pose, intrinsics: k, grid: grid.intrinsics, gridPose: gridPose)
             hit.formUnion(extra.filter { key in
                 guard let ring, let patch = patches[key] else { return true }
@@ -272,12 +330,25 @@ public struct SurfaceCoverage: Sendable, Codable {
     /// Nur vermessene Flächen. Über die unbekannte Rückseite sagen die Ringe mehr.
     public func summary(in ring: RingCoverage?) -> Summary {
         var result = Summary()
-        for patch in patches.values where ring?.includes(patch.point) != false { result.add(patch.level) }
+        if let target = selection(in: ring) {
+            for key in target.keys { if let patch = patches[key] { result.add(patch.level) } }
+        } else {
+            for patch in patches.values where ring?.includes(patch.point) != false { result.add(patch.level) }
+        }
         return result
     }
 
+    private func selectedPatches(in ring: RingCoverage?) -> [Patch] {
+        if let target = selection(in: ring) { return target.keys.compactMap { patches[$0] } }
+        return patches.values.filter { ring?.includes($0.point) != false }
+    }
+
+    public func exportPoints(in ring: RingCoverage?) -> [Vec3] {
+        selectedPatches(in: ring).compactMap { $0.photos > 0 ? $0.point : nil }
+    }
+
     public func mapPoints(in ring: RingCoverage?) -> [Patch] {
-        let all = patches.values.filter { ring?.includes($0.point) != false }
+        let all = selectedPatches(in: ring)
         let step = max(1, (all.count + 5999) / 6000)
         return stride(from: 0, to: all.count, by: step).map { all[$0] }
     }
@@ -285,9 +356,9 @@ public struct SurfaceCoverage: Sendable, Codable {
     /// Stücke im Umkreis, die nächsten zuerst; für die Anzeige im Raum.
     public func nearest(to p: Vec3, radius: Double, limit: Int, in ring: RingCoverage? = nil) -> [Patch] {
         var list: [(Double, Patch)] = []
-        for patch in patches.values {
+        for patch in selectedPatches(in: ring) {
             let d = (patch.point - p).scanLength
-            if d <= radius, ring?.includes(patch.point) != false { list.append((d, patch)) }
+            if d <= radius { list.append((d, patch)) }
         }
         list.sort { $0.0 < $1.0 }
         return list.prefix(limit).map(\.1)
@@ -392,6 +463,7 @@ public struct RingCoverage: Sendable, Codable, Hashable {
 extension PhotoRecord {
     /// Unsichere Fotos bleiben im Projekt, füllen aber keine Lücke.
     public var countsForCoverage: Bool {
-        flags.isDisjoint(with: [.blurRisk, .trackingLimited, .outOfFocusRange]) && positionSigma <= 0.1
+        flags.isDisjoint(with: [.blurRisk, .trackingLimited, .outOfFocusRange, .imageBlurry])
+            && positionSigma <= 0.1 && sharpness?.isBlurry != true && rawPositionIssue == nil
     }
 }

@@ -19,7 +19,9 @@ import SwiftUI
     }
 
     // Zustand für die Oberfläche
-    private(set) var phase = Phase.starting
+    private(set) var phase = Phase.starting {
+        didSet { if phase != .live { clearOverlay() } }
+    }
     private(set) var session: ScanSession
     private(set) var busy = false
     private(set) var advice = StepAdvice(hint: Hint("Kamera startet …", .info), step: 0.3, progress: 0, shouldShoot: false)
@@ -48,7 +50,10 @@ import SwiftUI
     var series = false
     /// Rundgang löst von selbst aus, sobald Abstand und Ruhe stimmen.
     var autoShoot = false
-    var showCoverage = true { didSet { if !showCoverage { markers.showCoverage(nil) } } }
+    var overlayMode = OverlayMode.gaps {
+        didSet { updateOverlay() }
+    }
+    private(set) var hasVisibleSurface = false
     var showImages = false { didSet { redrawMarkers() } }
 
     let folder: URL
@@ -82,6 +87,10 @@ import SwiftUI
     @ObservationIgnored private var stableFrames = 0
     @ObservationIgnored private var unanchored: [PhotoRecord] = []
     @ObservationIgnored private var stationShots = 0
+    @ObservationIgnored private var stationTime = 0.0
+    @ObservationIgnored private var stationSpeed = 0.0
+    @ObservationIgnored private var stationTracked = false
+    @ObservationIgnored private var pendingGrid: (DepthGrid, Pose)?
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var mapAsked: TimeInterval?
     @ObservationIgnored private var coverageReady = false
@@ -286,6 +295,8 @@ import SwiftUI
         coverage = SurfaceCoverage(preset: session.preset)
         surfaceSummary = .init()
         unanchored = []
+        pendingGrid = nil
+        motion.endBridge()
         stationMap = nil
         resumeExpected = nil
         covered = [:]
@@ -300,12 +311,14 @@ import SwiftUI
     }
 
     private func handle(_ i: FrameInfo) {
+        guard !closed else { return }
         if let last = lastInfo, i.time > last.time {
             let v = (i.pose.position - last.pose.position).scanLength / (i.time - last.time)
             speed = speed * 0.8 + min(v, 5) * 0.2
         }
         lastInfo = i
-        if let g = i.depth, i.tracking == .normal, i.time > resumeStart {
+        if let g = i.depth, i.tracking == .normal, i.time > resumeStart,
+           phase == .live || phase == .starting || phase == .resuming {
             lastGrid = g
             lastGridPose = i.pose
             lastGridTime = i.time
@@ -333,7 +346,10 @@ import SwiftUI
             } else if i.time - resumeStart > 7 { resumeIsSlow = true }
         case .live:
             if i.tracking == .relocalizing, !busy { lostPosition(i.time) }
-            else if let g = i.depth, i.tracking == .normal { coverage.addSeen(g.samples(pose: i.pose), in: session.ring) }
+            else if let g = i.depth, i.tracking == .normal {
+                coverage.addSeen(grid: g, pose: i.pose, in: session.ring)
+                updateOverlay()
+            }
         default: break
         }
 
@@ -348,10 +364,54 @@ import SwiftUI
         resumeIsSlow = false
         resumeExpected = nil
         stationMap = nil
+        if !unanchored.isEmpty { confirmRawPositions() }
         motion.endBridge()
-        for p in unanchored { addAnchor(p) }
-        unanchored = []
         Task { await lockAR() }
+    }
+
+    /// Erst nach der Rückkehr zur Raumkarte dürfen RAW-Bilder eine Lücke schließen.
+    private func confirmRawPositions() {
+        let issue = RawPositionIssue.afterResume(predicted: motion.recentBridge?.pose, actual: lastInfo?.pose,
+                                                  elapsed: (lastInfo?.time ?? resumeStart) - resumeStart)
+        var warning: PhotoRecord?
+        for (index, original) in unanchored.enumerated() {
+            guard let i = session.photos.lastIndex(where: { $0.id == original.id }) else { continue }
+            let photo = original.checkedPosition(issue)
+            session.photos[i] = photo
+            if index == 0, let (grid, gridPose) = pendingGrid { countSurface(photo, grid: grid, gridPose: gridPose) }
+            markers.show(photo, thumbnail: folder.appending(path: photo.thumbnail))
+            addAnchor(photo)
+            if warning == nil && (photo.rawPositionIssue != nil || photo.sharpness?.isBlurry == true) { warning = photo }
+        }
+        pendingGrid = nil
+        unanchored = []
+        recountRing()
+        lastMesh = 0
+        if let warning { qualityWarning(warning) }
+        Task { await save() }
+    }
+
+    private func qualityWarning(_ photo: PhotoRecord) {
+        let blurred = photo.sharpness?.isBlurry == true
+        if let issue = photo.rawPositionIssue {
+            let reason = blurred ? "Unschärfe und unsicherer Standort" : issue.title
+            say("Foto \(photo.number) · \(reason). Bitte wiederholen.", .warning)
+        } else if let check = photo.sharpness, blurred {
+            say("Foto \(photo.number) · \(check.title). Bitte wiederholen.", .warning)
+        }
+    }
+
+    private func clearOverlay() {
+        markers.showCoverage(nil)
+        hasVisibleSurface = false
+    }
+
+    private func updateOverlay() {
+        guard phase == .live, overlayMode != .off, let grid = alignedGrid, let info = lastInfo,
+              !session.preset.usesRing || session.ring != nil else { clearOverlay(); return }
+        let tiles = coverage.tiles(grid: grid, pose: lastGridPose, camera: info.pose, in: session.ring, mode: overlayMode)
+        hasVisibleSurface = !tiles.isEmpty
+        markers.showCoverage(tiles.isEmpty ? nil : SceneMarkers.coverageMesh(tiles))
     }
 
     private func refresh(_ i: FrameInfo) {
@@ -359,6 +419,7 @@ import SwiftUI
         tracking = i.tracking
         if let t = i.pose.uprightClockwiseTurns { turns = t }
         guard phase == .live else { return }
+        if hasVisibleSurface && alignedGrid == nil { clearOverlay() }
         updateFraming(i.time)
         markers.updateVisibility(camera: i.pose.position)
         if i.tracking == .unavailable || i.tracking == .relocalizing {
@@ -366,23 +427,21 @@ import SwiftUI
         } else if case .limited(let text) = i.tracking {
             advice = StepAdvice(hint: Hint(text, .warning), step: advice.step, progress: 0, shouldShoot: false)
         } else {
-            advice = Advisor.next(preset: session.preset, pose: i.pose, shots: session.activePhotos.map(\.pose), depth: depth, sensor: sensor)
+            advice = Advisor.next(preset: session.preset, pose: i.pose, shots: session.activePhotos.filter(\.countsForCoverage).map(\.pose), depth: depth, sensor: sensor)
         }
         if !meshBusy, i.time - lastMesh > 1 {
             lastMesh = i.time
             meshBusy = true
-            let c = coverage, p = i.pose.position
-            let ring = session.ring, segment = session.segment, draw = showCoverage, map = viewingMap
+            let c = coverage
+            let ring = session.ring, segment = session.segment, map = viewingMap
             Task {
                 defer { meshBusy = false }
-                let (summary, mesh, points) = await Task.detached(priority: .utility) {
-                    (c.summary(in: ring), draw ? SceneMarkers.coverageMesh(c, around: p, in: ring) : nil,
-                     map ? c.mapPoints(in: ring) : nil)
+                let (summary, points) = await Task.detached(priority: .utility) {
+                    (c.summary(in: ring), map ? c.mapPoints(in: ring) : nil)
                 }.value
                 guard !closed, segment == session.segment, ring?.centre == session.ring?.centre else { return }
                 surfaceSummary = summary
                 if viewingMap, let points { mapSurface = points }
-                if showCoverage, phase == .live { markers.showCoverage(mesh) }
             }
         }
         if autoShoot, !viewingMap, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
@@ -534,7 +593,7 @@ import SwiftUI
         guard phase == .live, !busy else { return }
         session.lens = l
         setMode(.raw)
-        if let r = session.lock(l), r.time > l.daylightShutter * 6 { say("\(l.title) bei diesem Licht: abstützen oder Stativ benutzen", .warning) }
+        if let r = session.lock(l), r.time > l.daylightShutter * 6 { say("\(l.deviceTitle) bei diesem Licht: abstützen oder Stativ benutzen", .warning) }
     }
 
     /// Beim nächsten Foto neu scharfstellen.
@@ -555,19 +614,23 @@ import SwiftUI
     }
 
     func setCentre() {
-        guard phase == .live, !busy, let target = alignedGrid?.aimPoint else {
+        guard phase == .live, !busy, let grid = alignedGrid, let target = grid.aimPoint else {
             say("LiDAR erkennt die Mitte noch nicht. Ruhig auf das Motiv zielen.", .warning)
             return
         }
         var ring = RingCoverage(preset: session.preset, camera: lastGridPose, aimPoint: target)
+        guard coverage.selectTarget(grid: grid, pose: lastGridPose, ring: ring) else {
+            say("Motiv nicht klar erkennbar. Näher heran und auf die Mitte zielen.", .warning)
+            return
+        }
         ring.recount(session.activePhotos)
         session.ring = ring
         coverage.reserveSpace(for: ring)
         markers.setCentre(ring.centre)
-        markers.showCoverage(nil)
+        updateOverlay()
         surfaceSummary = coverage.summary(in: ring)
         lastMesh = 0
-        say("Mitte gesetzt. Gelb zeigt die nächste Lücke im Ring.", .good)
+        say("Mitte gesetzt. Rot braucht Fotos, Gelb weitere Blickwinkel.", .good)
         Task { await save() }
     }
 
@@ -659,7 +722,7 @@ import SwiftUI
         let exifData = try? PropertyListSerialization.data(fromPropertyList: exif, format: .binary, options: 0)
         let limited = frame.camera.trackingState != .normal
 
-        let group = PhotoRecord.groupName(mode: .walk, format: nil, lens: .wide, orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation)
+        let group = PhotoRecord.groupName(mode: .walk, format: nil, lens: .wide, orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation, device: DeviceInfo.model)
         let (number, name) = freeNumber { "bilder/\(group)/\($0).jpg" }
         var flags: Set<PhotoFlag> = []
         if let flag = r.exposureFlag(time: time, iso: iso, aperture: aperture, mode: .walk) { flags.insert(flag) }
@@ -668,15 +731,21 @@ import SwiftUI
         if limited { flags.insert(.trackingLimited) }
         if focusMiss(r) { flags.insert(.outOfFocusRange) }
 
-        let record = PhotoRecord(number: number, file: "bilder/\(group)/\(name).jpg", thumbnail: "vorschau/\(name).jpg", date: Date(), mode: .walk,
+        var record = PhotoRecord(number: number, file: "bilder/\(group)/\(name).jpg", thumbnail: "vorschau/\(name).jpg", date: Date(), mode: .walk,
                                  rawFormat: nil, lens: .wide, group: group, pose: shotPose, poseIsExact: !limited, positionSigma: limited ? 0.2 : 0.03,
                                  segment: session.segment, intrinsics: k, clockwiseTurns: t, pixelsUpright: true, lock: r,
                                  time: time, iso: iso, aperture: aperture, depth: shotDepth, blurPixels: blur, flags: flags)
         let url = folder.appending(path: record.file)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let thumb = try await ImageFiles.writeUprightJPEG(PixelBox(buffer: frame.capturedImage), turns: t, exif: exifData, to: url)
+        record.checkSharpness(await PhotoSharpness.check(jpeg: url, preview: thumb))
         await commit(record, thumbnail: thumb, grid: own ?? fallback, gridPose: own == nil ? before.pose : shotPose)
         addAnchor(record)
+        qualityWarning(record)
+        if autoShoot && !record.countsForCoverage {
+            autoShoot = false
+            say("Automatik pausiert. Foto \(record.number) bitte prüfen und wiederholen.", .warning)
+        }
     }
 
     private func focusMiss(_ r: LockRecord) -> Bool {
@@ -704,6 +773,10 @@ import SwiftUI
         // Erst die Karte sichern, dann anhalten: So findet ARKit danach schnell zurück.
         stationMap = lastInfo?.mapReady == true ? try? await arSession.currentWorldMap() : nil
         let start = lastInfo?.pose ?? pose
+        stationTime = lastInfo?.time ?? 0
+        stationTracked = lastInfo?.tracking == .normal
+        stationSpeed = speed
+        pendingGrid = alignedGrid.map { ($0, lastGridPose) }
         motion.beginBridge(at: start)
         resumeExpected = start
         arSession.pause()
@@ -737,12 +810,16 @@ import SwiftUI
         let blur = try await waitUntilStill(time: r.time, limit: .seconds(2))
         let t = motion.uprightTurns ?? turns
         turns = t
-        let b = motion.bridge ?? GyroBridge(start: pose)
+        let motionSample = motion.recentBridge
+        let b = motionSample ?? GyroBridge(start: resumeExpected ?? pose)
+        let issue = RawPositionIssue.atCapture(hasMap: stationMap != nil, trackingOK: stationTracked,
+                                                speed: stationSpeed, elapsed: ProcessInfo.processInfo.systemUptime - stationTime,
+                                                turnedDegrees: b.turnedDegrees, inSeries: stationShots > 0, motionOK: motionSample != nil)
         let shot = try await raw.shoot(format, clockwiseTurns: t)
         stationShots += 1
 
         let group = PhotoRecord.groupName(mode: .raw, format: shot.is48 ? format : .bayer12, lens: lens,
-                                          orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation)
+                                          orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation, device: DeviceInfo.model)
         let (number, name) = freeNumber { "raw/\(group)/\($0).dng" }
         var flags: Set<PhotoFlag> = []
         if let flag = r.exposureFlag(time: shot.time, iso: shot.iso, aperture: shot.aperture, mode: .raw) { flags.insert(flag) }
@@ -750,20 +827,23 @@ import SwiftUI
         if blur > Blur.allowed(for: sensor) * 1.5 { flags.insert(.blurRisk) }
         if stationShots == 1 && focusMiss(r) { flags.insert(.outOfFocusRange) }
         let k = await raw.intrinsics(width: shot.width, height: shot.height, corrected: format != .bayer12)
-            ?? Intrinsics(width: shot.width, height: shot.height, focal35mm: lens.nominalFocal35)
+            ?? Intrinsics(width: shot.width, height: shot.height, focal35mm: lens.nominalFocal35(on: DeviceInfo.model))
         let first = stationShots == 1
-        let record = PhotoRecord(number: number, file: "raw/\(group)/\(name).dng", thumbnail: "vorschau/\(name).jpg", date: Date(), mode: .raw,
+        var record = PhotoRecord(number: number, file: "raw/\(group)/\(name).dng", thumbnail: "vorschau/\(name).jpg", date: Date(), mode: .raw,
                                  rawFormat: format, lens: lens, group: group, pose: b.pose, poseIsExact: false,
                                  positionSigma: first ? 0.06 : 0.3, segment: session.segment, intrinsics: k, clockwiseTurns: t, pixelsUpright: false,
                                  lock: r, time: shot.time, iso: shot.iso, aperture: shot.aperture, depth: first ? depth : nil,
                                  blurPixels: blur, flags: flags)
         try await DiskWriter.shared.write(shot.data, to: folder.appending(path: record.file))
-        let usable = first && b.turnedDegrees < 15
-        await commit(record, thumbnail: shot.thumbnail, grid: usable ? alignedGrid : nil, gridPose: lastGridPose)
+        record.rawPositionIssue = issue
+        record.checkSharpness(await PhotoSharpness.check(jpeg: nil, preview: shot.thumbnail))
+        // Die Aufnahme ist bereits gesichert, auch wenn iOS jetzt unterbricht.
+        await commit(record.checkedPosition(.notRecovered), thumbnail: shot.thumbnail, grid: nil, gridPose: lastGridPose)
         unanchored.append(record)
+        if series { qualityWarning(record) }
         if flags.contains(.exposureDiffers) || flags.contains(.smallerThanWanted) {
             say(RawCapability.tested(lens) == nil
-                ? "Dieses Foto hält 48 MP und feste Belichtung nicht ein. Bitte den Kameratest in den Einstellungen ausführen."
+                ? "Auflösung oder Belichtung weicht ab. Bitte den Kameratest in den Einstellungen ausführen."
                 : "Belichtung oder Auflösung weicht ab – Foto ist markiert.", .warning)
         }
     }
@@ -780,19 +860,22 @@ import SwiftUI
         }
     }
 
+    private func countSurface(_ p: PhotoRecord, grid: DepthGrid, gridPose: Pose) {
+        guard p.countsForCoverage else { return }
+        let hits = coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose, in: session.ring)
+        covered[p.id] = (p.pose.position, hits)
+    }
+
     private func commit(_ p: PhotoRecord, thumbnail: Data?, grid: DepthGrid?, gridPose: Pose) async {
         if let thumbnail { try? await DiskWriter.shared.write(thumbnail, to: folder.appending(path: p.thumbnail)) }
         session.photos.append(p)
         session.nextNumber += 1
         session.ring?.add(p)
-        if let grid, p.countsForCoverage {
-            let hits = coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose, in: session.ring)
-            covered[p.id] = (p.pose.position, hits)
-        }
+        if let grid { countSurface(p, grid: grid, gridPose: gridPose) }
         markers.show(p, thumbnail: folder.appending(path: p.thumbnail))
         lastShot = ProcessInfo.processInfo.systemUptime
         lastMesh = 0
-        UIImpactFeedbackGenerator(style: p.flags.isEmpty ? .medium : .heavy).impactOccurred()
+        UIImpactFeedbackGenerator(style: p.mode == .raw || p.flags.isEmpty ? .medium : .heavy).impactOccurred()
         await save()
         if session.photos.count % 10 == 0, DeviceInfo.freeGigabytes < 10 {
             say("Nur noch \(Int(DeviceInfo.freeGigabytes)) GB frei", .warning)

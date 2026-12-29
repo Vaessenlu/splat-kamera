@@ -42,7 +42,7 @@ enum MarkerKind: Hashable {
     // MARK: Fotos
 
     private static func halfExtent(_ l: Lens) -> SIMD2<Float> {
-        let k = Intrinsics(width: 4, height: 3, focal35mm: l.nominalFocal35)
+        let k = Intrinsics(width: 4, height: 3, focal35mm: l.nominalFocal35(on: DeviceInfo.model))
         // Das 0,5x wäre in voller Breite unübersichtlich groß: Pyramide wird verkürzt, Winkel bleibt.
         return SIMD2(Float(2 / k.fx), Float(1.5 / k.fy))
     }
@@ -160,17 +160,12 @@ enum MarkerKind: Hashable {
         var indices: [[UInt32]] = [[], [], []]
     }
 
-    /// Kleine Kacheln auf den erkannten Flächen: rot = noch kein Foto, gelb = zu wenig, grün = gut.
-    nonisolated static func coverageMesh(_ c: SurfaceCoverage, around p: Vec3, in ring: RingCoverage?) -> CoverageMesh {
+    /// Die Flächen liegen in Weltkoordinaten und bleiben beim Schwenken am Motiv.
+    nonisolated static func coverageMesh(_ tiles: [SurfaceTile]) -> CoverageMesh {
         var out = CoverageMesh()
-        let half = c.size * 0.175
-        for patch in c.nearest(to: p, radius: 6, limit: 3000, in: ring) {
-            let i = patch.level.rawValue
-            let n = patch.normal
-            guard n.scanLength > 0.5 else { continue }
-            let helper = abs(n.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0)
-            let u = n.scanCross(helper).scanUnit * half, v = n.scanCross(u).scanUnit * half
-            let m = patch.point + n * 0.01
+        for tile in tiles {
+            let i = tile.level.rawValue
+            let m = tile.centre, u = tile.u, v = tile.v
             let o = UInt32(out.positions[i].count)
             for q in [m + u + v, m - u + v, m - u - v, m + u - v] { out.positions[i].append(SIMD3(Float(q.x), Float(q.y), Float(q.z))) }
             out.indices[i] += [o, o + 1, o + 2, o, o + 2, o + 3, o, o + 2, o + 1, o, o + 3, o + 2]
@@ -193,7 +188,7 @@ enum MarkerKind: Hashable {
             d.materials = .allFaces(UInt32(materials.count))
             parts.append(d)
             var material = UnlitMaterial(color: colors[i])
-            material.blending = .transparent(opacity: i == 2 ? 0.35 : 0.7)
+            material.blending = .transparent(opacity: i == 2 ? 0.23 : 0.48)
             materials.append(material)
         }
         guard !parts.isEmpty, let mesh = try? MeshResource.generate(from: parts) else {

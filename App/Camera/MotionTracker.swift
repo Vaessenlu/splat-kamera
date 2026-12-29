@@ -9,6 +9,7 @@ final class MotionTracker: Sendable {
         var rate = Vec3.zero
         var gravity = Vec3(0, -1, 0) // Geräteachsen
         var bridge: GyroBridge?
+        var lastSample: Double?
     }
 
     private let state = Mutex(State())
@@ -29,6 +30,7 @@ final class MotionTracker: Sendable {
             let g = Vec3(m.gravity.x, m.gravity.y, m.gravity.z)
             let t = m.timestamp
             self.state.withLock {
+                $0.lastSample = t
                 $0.rate = rate
                 $0.gravity = g
                 $0.bridge?.add(rate: rate, time: t)
@@ -50,7 +52,17 @@ final class MotionTracker: Sendable {
         return x > 0 ? 1 : 3
     }
 
-    func beginBridge(at pose: Pose) { state.withLock { $0.bridge = GyroBridge(start: pose) } }
+    func beginBridge(at pose: Pose) {
+        state.withLock {
+            $0.lastSample = nil
+            $0.bridge = GyroBridge(start: pose)
+        }
+    }
     func endBridge() { state.withLock { $0.bridge = nil } }
-    var bridge: GyroBridge? { state.withLock { $0.bridge } }
+    var recentBridge: GyroBridge? {
+        state.withLock { state in
+            guard let t = state.lastSample, (0...0.25).contains(ProcessInfo.processInfo.systemUptime - t) else { return nil }
+            return state.bridge
+        }
+    }
 }

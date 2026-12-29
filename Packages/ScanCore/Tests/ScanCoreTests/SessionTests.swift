@@ -62,6 +62,19 @@ func record(_ number: Int, _ pose: Pose, turns: Int = 0, group: String = "raw48_
         #expect(Exporter.files(for: s, segment: 2, points: []).isEmpty)
     }
 
+    @Test func deviceLensChoiceAndTeleFrame() {
+        let older = "iPhone16,2"
+        #expect(Lens.tele.title(on: older) == "5x")
+        #expect(Lens.tele.nominalFocal35(on: older) == 120)
+        #expect(Lens.tele.firstRawFormat(on: older) == .pro12Speed)
+        #expect(Lens.ultraWide.firstRawFormat(on: older) == .pro12Speed)
+        #expect(Lens.wide.firstRawFormat(on: older) == .pro48Speed)
+        #expect(Lens.tele.title(on: "Standard") == "4x")
+        #expect(Lens.tele.firstRawFormat(on: "Standard") == .pro48Speed)
+        #expect(PhotoRecord.groupName(mode: .raw, format: .pro12Speed, lens: .tele,
+                                      orientation: .landscape, generation: 1, device: older) == "raw12_5x_quer")
+    }
+
     @Test func groupNames() {
         #expect(PhotoRecord.groupName(mode: .raw, format: .pro48Speed, lens: .ultraWide, orientation: .landscape, generation: 1) == "raw48_05x_quer")
         #expect(PhotoRecord.groupName(mode: .walk, format: nil, lens: .wide, orientation: .portrait, generation: 2) == "rundgang_1x_hoch_v2")

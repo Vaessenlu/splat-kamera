@@ -53,7 +53,7 @@ import UIKit
                 rows += try await test(lens, with: camera, from: Double(i) / Double(lenses.count), share: 1 / Double(lenses.count))
             } catch {
                 if Task.isCancelled { break }
-                lines.append("\(lens.title): \(error.localizedDescription)")
+                lines.append("\(lens.deviceTitle): \(error.localizedDescription)")
             }
         }
         await camera.stop()
@@ -73,8 +73,9 @@ import UIKit
         var rows: [Row] = []
         var chosen: RawFormat?
         var unclear = false // technischer Fehler, keine Aussage über das Format
-        for (n, format) in Self.order.enumerated() {
-            progress = start + share * Double(n) / Double(Self.order.count)
+        let formats = Self.order.filter { !$0.is48 || lens.firstRawFormat(on: DeviceInfo.model).is48 }
+        for (n, format) in formats.enumerated() {
+            progress = start + share * Double(n) / Double(formats.count)
             var ok = true
             for (timeFactor, isoFactor) in Self.offsets {
                 var r = base
@@ -90,21 +91,21 @@ import UIKit
                 ok = ok && row.passed
                 rows.append(row)
             }
-            lines.append("\(lens.title) \(format.title): \(ok ? "in Ordnung" : "nicht eingehalten")")
+            lines.append("\(lens.deviceTitle) \(format.title): \(ok ? "in Ordnung" : "nicht eingehalten")")
             if ok, chosen == nil { chosen = format }
         }
         try Task.checkCancellation()
         if unclear {
-            lines.append("\(lens.title): nicht eindeutig, bitte Test wiederholen")
+            lines.append("\(lens.deviceTitle): nicht eindeutig, bitte Test wiederholen")
         } else if let chosen {
             RawCapability.store(chosen, for: lens)
-            lines.append("\(lens.title) → \(chosen.title)")
-        } else { lines.append("\(lens.title): kein Format hielt die Werte ein") }
+            lines.append("\(lens.deviceTitle) → \(chosen.title)")
+        } else { lines.append("\(lens.deviceTitle): kein Format hielt die Werte ein") }
         return rows
     }
 
     private func shot(_ lens: Lens, _ format: RawFormat, _ r: LockRecord, _ camera: RawCamera) async -> Row {
-        var row = Row(lens: lens.title, format: format.title, wantedTime: r.time, wantedISO: r.iso, wantedAperture: r.aperture)
+        var row = Row(lens: lens.deviceTitle, format: format.title, wantedTime: r.time, wantedISO: r.iso, wantedAperture: r.aperture)
         do {
             let a = try await camera.apply(r)
             row.wantedTime = a.time; row.wantedISO = a.iso; row.wantedAperture = a.aperture

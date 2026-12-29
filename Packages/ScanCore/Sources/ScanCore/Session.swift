@@ -57,6 +57,7 @@ public enum PhotoFlag: String, Sendable, Codable, Hashable, CaseIterable {
     case exposureUnknown
     case smallerThanWanted // z. B. 12 statt 48 MP
     case blurRisk
+    case imageBlurry
     case outOfFocusRange
     case trackingLimited
 
@@ -66,6 +67,7 @@ public enum PhotoFlag: String, Sendable, Codable, Hashable, CaseIterable {
         case .exposureUnknown: "Belichtung nicht vollständig prüfbar"
         case .smallerThanWanted: "Weniger Megapixel als verlangt"
         case .blurRisk: "Verwacklungsgefahr"
+        case .imageBlurry: "Bild wirkt unscharf"
         case .outOfFocusRange: "Außerhalb des Schärfebereichs"
         case .trackingLimited: "Position unsicher"
         }
@@ -102,6 +104,8 @@ public struct PhotoRecord: Sendable, Codable, Hashable, Identifiable {
     public var lensPosition: Double?
     public var depth: DepthSummary?
     public var blurPixels: Double?
+    public var sharpness: SharpnessCheck?
+    public var rawPositionIssue: RawPositionIssue?
     public var flags: Set<PhotoFlag>
 
     public init(id: UUID = UUID(), number: Int, file: String, thumbnail: String, date: Date, mode: CaptureMode,
@@ -119,6 +123,25 @@ public struct PhotoRecord: Sendable, Codable, Hashable, Identifiable {
         self.depth = depth; self.blurPixels = blurPixels; self.flags = flags
     }
 
+    /// Die Warnungen ändern weder die Bilddatei noch die geschätzte Position.
+    public mutating func checkSharpness(_ result: SharpnessCheck) {
+        sharpness = result
+        if result.isBlurry { flags.insert(.imageBlurry) }
+        else { flags.remove(.imageBlurry) }
+    }
+
+    /// Der erste Stand wird bis zur Wiedererkennung vorsichtig gespeichert.
+    /// Bei einer Unterbrechung bleibt das Foto so als unbestätigt erkennbar.
+    public func checkedPosition(_ recovery: RawPositionIssue?) -> Self {
+        guard mode == .raw else { return self }
+        var photo = self
+        if let recovery, recovery.positionSigma > (rawPositionIssue?.positionSigma ?? 0) {
+            photo.rawPositionIssue = recovery
+        }
+        photo.markPositionIssue(photo.rawPositionIssue)
+        return photo
+    }
+
     /// Name des fertigen, aufrechten Bildes in allen Exporten. DNGs entwickelt `werkzeuge/entwickeln.py` dorthin.
     public var developedName: String { "\(group)/\(String(format: "%04d", number)).jpg" }
 
@@ -126,9 +149,10 @@ public struct PhotoRecord: Sendable, Codable, Hashable, Identifiable {
     public var uprightIntrinsics: Intrinsics { intrinsics.rotated(clockwiseTurns: clockwiseTurns) }
     public var orientation: ImageOrientation { clockwiseTurns % 2 == 0 ? .landscape : .portrait }
 
-    public static func groupName(mode: CaptureMode, format: RawFormat?, lens: Lens, orientation: ImageOrientation, generation: Int) -> String {
+    public static func groupName(mode: CaptureMode, format: RawFormat?, lens: Lens, orientation: ImageOrientation, generation: Int, device: String = "") -> String {
         let kind = mode == .walk ? "rundgang" : (format?.is48 == true ? "raw48" : "raw12")
-        return "\(kind)_\(lens.tag)_\(orientation.tag)" + (generation > 1 ? "_v\(generation)" : "")
+        let lensTag = lens == .tele ? lens.title(on: device) : lens.tag
+        return "\(kind)_\(lensTag)_\(orientation.tag)" + (generation > 1 ? "_v\(generation)" : "")
     }
 }
 

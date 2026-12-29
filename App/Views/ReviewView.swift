@@ -7,6 +7,7 @@ struct ReviewView: View {
     @State private var coverage: SurfaceCoverage?
     @State private var selection: PhotoRecord?
     @State private var working = false
+    @State private var warningsOnly = false
     @State private var status: String?
     @State private var zip: URL?
 
@@ -31,12 +32,15 @@ struct ReviewView: View {
                 Text("Ein Ordner pro Objektiv, Haltung und Einstellung. Der Export berücksichtigt unterschiedliche Bildmitten und Auflösungen.")
             }
             share
-            Section("Fotos") { grid }
+            Section("Fotos") {
+                if !flagCounts.isEmpty { Toggle("Nur markierte Fotos", isOn: $warningsOnly) }
+                grid
+            }
         }
         .navigationTitle(s.name)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: s) { coverage = await DiskWriter.shared.loadCoverage(in: project.folder) }
-        .onChange(of: s) { zip = nil; status = nil } // neue Fotos: altes ZIP verwerfen
+        .onChange(of: s) { zip = nil; status = nil; warningsOnly = false } // neue Fotos: altes ZIP verwerfen
         .sheet(item: $selection) { photo in
             NavigationStack {
                 List {
@@ -53,10 +57,23 @@ struct ReviewView: View {
                         Text("Weiß zeigt Standort und Blickrichtung von Foto \(photo.number). Die Flächen zeigen die gemeinsame Abdeckung des Abschnitts.")
                     }
                     LabeledContent("Standort", value: photo.poseIsExact ? "Gemessen" : "Geschätzt")
-                    LabeledContent(photo.lens.title, value: "\(photo.uprightIntrinsics.width) × \(photo.uprightIntrinsics.height)")
+                    if let issue = photo.rawPositionIssue {
+                        Label(issue.title, systemImage: "location.slash").foregroundStyle(.orange)
+                    }
+                    if let check = photo.sharpness {
+                        Label(check.title, systemImage: "viewfinder")
+                            .foregroundStyle(check.isBlurry ? Color.orange : Color.secondary)
+                    }
+                    if !photo.countsForCoverage {
+                        Text("Dieses Foto bleibt im Projekt und zählt nicht zur Abdeckung.").font(.footnote)
+                    }
+                    LabeledContent(photo.lens.deviceTitle, value: "\(photo.uprightIntrinsics.width) × \(photo.uprightIntrinsics.height)")
                     LabeledContent("Ziel", value: exposure(photo.wantedTime, photo.wantedISO, photo.wantedAperture))
                     LabeledContent("Datei", value: exposure(photo.time, photo.iso, photo.aperture))
-                    ForEach(PhotoFlag.allCases.filter { photo.flags.contains($0) }, id: \.self) {
+                    ForEach(PhotoFlag.allCases.filter {
+                        photo.flags.contains($0) && !($0 == .trackingLimited && photo.rawPositionIssue != nil)
+                            && !($0 == .imageBlurry && photo.sharpness != nil)
+                    }, id: \.self) {
                         Label($0.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                 }
@@ -102,7 +119,7 @@ struct ReviewView: View {
 
     private var grid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], spacing: 4) {
-            ForEach(s.photos.reversed()) { p in
+            ForEach(s.photos.filter { !warningsOnly || !$0.flags.isEmpty }.reversed()) { p in
                 Button { selection = p } label: {
                     Color.clear.aspectRatio(1, contentMode: .fit)
                     .overlay { Thumb(url: project.folder.appending(path: p.thumbnail)) }

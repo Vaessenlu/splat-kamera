@@ -55,7 +55,7 @@ struct SceneMapView: View {
             if let current { draw(current, lens: currentLens, color: .white, length: size0 * 1.5, width: 2.2) }
 
             func draw(_ pose: Pose, lens: Lens, color: Color, length: Double, width: Double) {
-                let k = Intrinsics(width: 4, height: 3, focal35mm: lens.nominalFocal35)
+                let k = Intrinsics(width: 4, height: 3, focal35mm: lens.nominalFocal35(on: DeviceInfo.model))
                 let hx = min(2 / k.fx, 1.1) * length, hy = min(1.5 / k.fy, 0.8) * length
                 let tip = project(pose.position)
                 let c = [Vec3(-hx, hy, -length), Vec3(hx, hy, -length), Vec3(hx, -hy, -length), Vec3(-hx, -hy, -length)].map { project(pose.toWorld($0)) }

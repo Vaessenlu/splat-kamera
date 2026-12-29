@@ -115,12 +115,41 @@ struct CaptureHUD: View {
             Button("Schließen", systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly).font(.headline).foregroundStyle(.white)
                 .frame(width: 44, height: 44).background(.black.opacity(0.55), in: .circle)
+            if model.phase == .live { overlayPicker }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 6) {
                 if let r = model.lock { exposure(r) }
                 fovPill
             }
         }
+    }
+
+    private var overlayPicker: some View {
+        Menu {
+            Picker("Flächen im Sucher", selection: $model.overlayMode) {
+                ForEach(OverlayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if model.overlayMode == .off {
+                    Image(systemName: "eye.slash")
+                } else {
+                    HStack(spacing: 2) {
+                        Circle().fill(.red)
+                        Circle().fill(.yellow)
+                        if model.overlayMode == .all { Circle().fill(.green) }
+                    }.frame(width: model.overlayMode == .all ? 25 : 16, height: 7)
+                }
+                Text(model.overlayMode.rawValue).font(.caption.bold()).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).frame(height: 34)
+            .background(.black.opacity(0.65), in: .capsule)
+            .frame(minHeight: 44)
+        }
+        .accessibilityLabel("Flächen im Sucher")
+        .accessibilityValue(model.overlayMode.rawValue)
+        .accessibilityHint("Lücken, alle Flächen oder keine Markierung zeigen")
     }
 
     private func exposure(_ r: LockRecord) -> some View {
@@ -137,7 +166,7 @@ struct CaptureHUD: View {
         let f = model.framing
         let holding: ImageOrientation = model.landscape ? .landscape : .portrait
         let ok = (f.orientation == nil || f.orientation == holding) && f.lens == model.lens
-        return Pill(text: "\(model.lens.title) \(holding.tag) · \(Int(model.horizontalFOV.rounded()))° horizontal",
+        return Pill(text: "\(model.lens.deviceTitle) \(holding.tag) · \(Int(model.horizontalFOV.rounded()))° horizontal",
                     symbol: ok ? "checkmark" : (model.landscape ? "rectangle" : "rectangle.portrait"), color: ok ? Theme.accent : .yellow)
     }
 
@@ -161,8 +190,8 @@ struct CaptureHUD: View {
         let f = model.framing
         if let o = f.orientation, (o == .landscape) != model.landscape { return "\(o == .landscape ? "Quer" : "Hochkant") halten – \(f.reason)" }
         guard f.lens != model.lens else { return nil }
-        if model.session.mode == .walk { return "\(f.lens.title) wäre hier besser – geht nur mit RAW" }
-        return "\(f.lens.title) empfohlen – \(f.reason)"
+        if model.session.mode == .walk { return "\(f.lens.deviceTitle) wäre hier besser – geht nur mit RAW" }
+        return "\(f.lens.deviceTitle) empfohlen – \(f.reason)"
     }
 
     private func banner(_ text: String, _ level: HintLevel, progress: Double? = nil) -> some View {
@@ -217,12 +246,12 @@ struct CaptureHUD: View {
         .accessibilityHint("Abdeckung und Fotopositionen vergrößern")
     }
 
-    /// Das Live-Bild kommt von der Hauptkamera. Der Rahmen zeigt ungefähr, was das 4x aufnimmt.
+    /// Das Live-Bild kommt von der Hauptkamera. Der Rahmen zeigt ungefähr, was das Teleobjektiv aufnimmt.
     private var teleFrame: some View {
         GeometryReader { g in
             let tall = g.size.height > g.size.width
             let long = max(max(g.size.width, g.size.height), min(g.size.width, g.size.height) * 4 / 3)
-                * Lens.wide.nominalFocal35 / Lens.tele.nominalFocal35
+                * LensFOV.teleFrameScale
             RoundedRectangle(cornerRadius: 4).stroke(.white, lineWidth: 2)
                 .frame(width: tall ? long * 0.75 : long, height: tall ? long : long * 0.75)
                 .position(x: g.size.width / 2, y: g.size.height / 2)
@@ -252,7 +281,7 @@ struct CaptureHUD: View {
             } else {
                 chip("Rundgang", on: model.session.mode == .walk) { model.setMode(.walk) }
                 ForEach(Lens.available) { l in
-                    chip("RAW \(l.title)", on: model.session.mode == .raw && model.lens == l) { model.setRaw(l) }
+                    chip("RAW \(l.deviceTitle)", on: model.session.mode == .raw && model.lens == l) { model.setRaw(l) }
                 }
             }
         }
@@ -310,6 +339,7 @@ struct CaptureHUD: View {
             } else {
                 ProgressView()
                 Text("Position wird gesucht").font(.headline)
+                Text("Noch kurz ruhig halten").font(.subheadline)
             }
         }
         .multilineTextAlignment(.center)
@@ -338,14 +368,16 @@ struct CaptureOptions: View {
                     else { Toggle("Serie: mehrere RAW-Fotos je Stelle", isOn: $model.series) }
                 }
                 Section {
-                    Toggle("Abdeckung zeigen", isOn: $model.showCoverage)
+                    Picker("Flächen im Sucher", selection: $model.overlayMode) {
+                        ForEach(OverlayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                    }.pickerStyle(.segmented)
                     Toggle("Fotos an ihrer Position zeigen", isOn: $model.showImages)
                     if model.session.preset.usesRing, model.session.ring != nil {
                         Button("Mitte neu setzen", systemImage: "scope") { model.setCentre(); dismiss() }
                             .disabled(model.phase != .live || model.busy)
                     }
                 } header: { Text("Anzeige im Raum") } footer: {
-                    Text("Rot: noch kein Foto. Gelb: zu wenige oder alle aus derselben Richtung. Grün: gut.")
+                    Text("Rot braucht ein erstes Foto, Gelb weitere Blickwinkel. „Alle“ zeigt gut fotografierte Flächen in Grün. Die Farben erscheinen nur im Sucher.")
                 }
                 Section {
                     if let r = model.lock {
