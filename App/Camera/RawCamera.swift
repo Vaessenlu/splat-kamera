@@ -11,6 +11,7 @@ struct Shot: Sendable {
     var iso: Double?
     var aperture: Double?
     var baselineExposure: Double?
+    var captureWarning: Bool = false
 
     var is48: Bool { RawFormat.isFullSize(width: width, height: height) }
 }
@@ -19,6 +20,17 @@ struct MeterSample: Sendable {
     var time, iso, aperture, offsetEV: Double
     var temperature, tint: Double
     var steady: Bool
+}
+
+/// AVFoundation kann auch bei zuvor geprüften Werten eine Ausnahme auslösen.
+/// Nur den einzelnen synchronen Aufruf umschließen, damit Swift Sperren freigibt.
+private func cameraCall<T>(_ action: () -> T) throws -> T {
+    var result: T?
+    if let e = SKCatch({ result = action() }) {
+        throw CameraError.rejected(e.reason ?? e.name.rawValue)
+    }
+    guard let result else { throw CameraError.setup }
+    return result
 }
 
 /// Eigene Kamerasitzung für RAW-Fotos und zum Einmessen. Läuft nie gleichzeitig mit ARKit.
@@ -43,8 +55,12 @@ actor RawCamera {
 
     func start(_ lens: Lens) throws {
         guard let dev = lens.device else { throw CameraError.noDevice(lens) }
-        if device?.uniqueID != dev.uniqueID { try configure(dev) }
-        if !session.isRunning { session.startRunning() }
+        if session.isRunning, device?.uniqueID == dev.uniqueID, session.sessionPreset == .photo { return }
+        guard pending.isEmpty else { throw CameraError.busy }
+        if session.isRunning { try cameraCall { session.stopRunning() } }
+        // ARKit kann das aktive Format desselben Objektivs geändert haben.
+        try configure(dev)
+        try cameraCall { session.startRunning() }
         guard session.isRunning else { throw CameraError.setup }
     }
 
@@ -52,32 +68,44 @@ actor RawCamera {
         if session.isRunning { session.stopRunning() }
     }
 
-    private func configure(_ dev: AVCaptureDevice) throws {
-        let input = try AVCaptureDeviceInput(device: dev)
-        device = nil
+    private func configureSession(_ change: () throws -> Void) throws {
+        try cameraCall { session.beginConfiguration() }
         do {
-            session.beginConfiguration()
-            defer { session.commitConfiguration() }
-            session.inputs.forEach { session.removeInput($0) }
-            session.sessionPreset = .photo // nur dieser Modus liefert 48 MP; activeFormat nie selbst setzen
+            try change()
+        } catch {
+            try? cameraCall { session.commitConfiguration() }
+            throw error
+        }
+        try cameraCall { session.commitConfiguration() }
+    }
+
+    private func configure(_ dev: AVCaptureDevice) throws {
+        device = nil
+        let input = try AVCaptureDeviceInput(device: dev)
+        try configureSession {
+            for old in session.inputs { try cameraCall { session.removeInput(old) } }
             guard session.canAddInput(input) else { throw CameraError.setup }
-            session.addInput(input)
+            try cameraCall { session.addInput(input) }
             if !session.outputs.contains(output) {
                 guard session.canAddOutput(output) else { throw CameraError.setup }
-                session.addOutput(output)
+                try cameraCall { session.addOutput(output) }
             }
+            guard session.canSetSessionPreset(.photo) else { throw CameraError.setup }
+            try cameraCall { session.sessionPreset = .photo }
         }
         // Erst nach dem Abschluss ist das endgültige Format aktiv, deshalb ein zweiter Durchgang.
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        output.isAppleProRAWEnabled = output.isAppleProRAWSupported
-        output.maxPhotoQualityPrioritization = .balanced
-        if let d = Self.sizes(dev).last { output.maxPhotoDimensions = d }
-        if output.isZeroShutterLagSupported { output.isZeroShutterLagEnabled = false } // kein Bild von vor dem Auslösen
-        if output.isCameraSensorOrientationCompensationSupported { output.isCameraSensorOrientationCompensationEnabled = false }
-        try dev.lockForConfiguration()
-        dev.videoZoomFactor = 1
-        dev.unlockForConfiguration()
+        try configureSession {
+            try cameraCall { output.isAppleProRAWEnabled = output.isAppleProRAWSupported }
+            try cameraCall { output.maxPhotoQualityPrioritization = .balanced }
+            if let d = Self.sizes(dev).last { try cameraCall { output.maxPhotoDimensions = d } }
+            if output.isZeroShutterLagSupported { try cameraCall { output.isZeroShutterLagEnabled = false } }
+            if output.isCameraSensorOrientationCompensationSupported {
+                try cameraCall { output.isCameraSensorOrientationCompensationEnabled = false }
+            }
+            try dev.lockForConfiguration()
+            defer { dev.unlockForConfiguration() }
+            try cameraCall { dev.videoZoomFactor = 1 }
+        }
         LensFOV.store(dev)
         device = dev
     }
@@ -147,13 +175,6 @@ actor RawCamera {
 
     // MARK: Aufnahme
 
-    func prepare(_ format: RawFormat) throws {
-        let s = try settings(format)
-        if let e = SKCatch({ self.output.setPreparedPhotoSettingsArray([s], completionHandler: nil) }) {
-            throw CameraError.rejected(e.reason ?? e.name.rawValue)
-        }
-    }
-
     /// Für jede Aufnahme ein neues Objekt; Wiederverwenden führt zum Absturz.
     private func settings(_ format: RawFormat) throws -> AVCapturePhotoSettings {
         guard let d = device else { throw CameraError.setup }
@@ -184,24 +205,41 @@ actor RawCamera {
             if format.is48 { throw CameraError.rejected("Für 48 MP fehlt das ProRAW-Format. Bitte den Kameratest starten.") }
             throw CameraError.noRaw
         }
-        let s = AVCapturePhotoSettings(rawPixelFormatType: type)
+        let s = try cameraCall { AVCapturePhotoSettings(rawPixelFormatType: type) }
         // Nur `.speed` hält die eingestellte Belichtung ein.
-        s.photoQualityPrioritization = format == .pro48Balanced ? .balanced : .speed
-        s.maxPhotoDimensions = size
-        s.flashMode = .off
+        try cameraCall { s.photoQualityPrioritization = format == .pro48Balanced ? .balanced : .speed }
+        try cameraCall { s.maxPhotoDimensions = size }
+        try cameraCall { s.flashMode = .off }
         if let p = s.availablePreviewPhotoPixelFormatTypes.first {
-            s.previewPhotoFormat = [kCVPixelBufferPixelFormatTypeKey as String: p,
-                                    kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480]
+            // Ein Fehler der optionalen Vorschau darf das DNG nicht verhindern.
+            try? cameraCall {
+                s.previewPhotoFormat = [kCVPixelBufferPixelFormatTypeKey as String: p,
+                                        kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480]
+            }
         }
         return s
+    }
+
+    private func activeConnection() async throws -> AVCaptureConnection {
+        let deadline = ContinuousClock.now + .milliseconds(750)
+        repeat {
+            if session.isRunning, !session.isInterrupted,
+               let connection = output.connection(with: .video), connection.isEnabled, connection.isActive {
+                return connection
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        } while ContinuousClock.now < deadline
+        // Vorübergehend, damit der Kameratest einen zweiten Versuch bekommt.
+        throw CameraError.busy
     }
 
     /// - Parameter clockwiseTurns: nur Vermerk im DNG, die Pixel bleiben in Sensorlage.
     func shoot(_ format: RawFormat, clockwiseTurns: Int) async throws -> Shot {
         guard pending.isEmpty else { throw CameraError.busy }
-        guard session.isRunning, let connection = output.connection(with: .video), connection.isActive else { throw CameraError.setup }
+        let connection = try await activeConnection()
+        guard pending.isEmpty else { throw CameraError.busy }
         let angle = Double(clockwiseTurns * 90)
-        if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        if connection.isVideoRotationAngleSupported(angle) { try cameraCall { connection.videoRotationAngle = angle } }
         let s = try settings(format)
         let id = s.uniqueID
         defer { pending[id] = nil }
@@ -239,30 +277,47 @@ nonisolated final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate, 
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
-        if let error { failure = error; return }
-        guard photo.isRawPhoto, let data = photo.fileDataRepresentation() else { return }
+        if let error { failure = error }
+        guard photo.isRawPhoto else { return }
+        let data: Data
+        do {
+            guard let file = try cameraCall({ photo.fileDataRepresentation() }), !file.isEmpty else { return }
+            data = file
+        } catch {
+            failure = error
+            return
+        }
         let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
         let dng = photo.metadata[kCGImagePropertyDNGDictionary as String] as? [String: Any]
-        func number(_ k: CFString) -> Double? { (exif?[k as String] as? NSNumber)?.doubleValue }
+        func positive(_ number: NSNumber?) -> Double? {
+            guard let value = number?.doubleValue, value.isFinite, value > 0 else { return nil }
+            return value
+        }
+        let baseline = (dng?[kCGImagePropertyDNGBaselineExposure as String] as? NSNumber)?.doubleValue
         let size = photo.resolvedSettings.rawPhotoDimensions
         var width = Int(size.width), height = Int(size.height)
-        // Falls der Rückruf keine Maße liefert, den RAW-Puffer prüfen. Niemals
-        // die Wunschgröße oder die kleine Vorschau als Nachweis verwenden.
-        if (width <= 0 || height <= 0), let buffer = photo.pixelBuffer {
-            width = CVPixelBufferGetWidth(buffer)
-            height = CVPixelBufferGetHeight(buffer)
+        // Der gelieferte RAW-Puffer hat Vorrang vor den angekündigten Maßen.
+        // Ohne verlässliche Größe sichert das Projekt die Datei separat.
+        if let buffer = photo.pixelBuffer {
+            let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+            if w > 0, h > 0 { width = w; height = h }
         }
-        shot = Shot(data: data, thumbnail: photo.previewCGImageRepresentation().flatMap { ImageFiles.thumbnail($0, turns: turns) },
+        let preview = try? cameraCall { photo.previewCGImageRepresentation() }
+        shot = Shot(data: data, thumbnail: preview.flatMap { ImageFiles.thumbnail($0, turns: turns) },
                     width: width, height: height,
-                    time: number(kCGImagePropertyExifExposureTime),
-                    iso: (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue,
-                    aperture: number(kCGImagePropertyExifFNumber),
-                    baselineExposure: (dng?[kCGImagePropertyDNGBaselineExposure as String] as? NSNumber)?.doubleValue)
+                    time: positive(exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber),
+                    iso: positive((exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first),
+                    aperture: positive(exif?[kCGImagePropertyExifFNumber as String] as? NSNumber),
+                    baselineExposure: baseline?.isFinite == true ? baseline : nil)
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor s: AVCaptureResolvedPhotoSettings, error: (any Error)?) {
-        if let e = error ?? failure { finish(.failure(e)) }
-        else if let shot { finish(.success(shot)) }
-        else { finish(.failure(CameraError.noData)) }
+        // Auch bei einer späten Fehlermeldung zuerst das erhaltene DNG sichern.
+        if var shot {
+            shot.captureWarning = error != nil || failure != nil
+            finish(.success(shot))
+        } else {
+            finish(.failure(error ?? failure ?? CameraError.noData))
+        }
     }
 }

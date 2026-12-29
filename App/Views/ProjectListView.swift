@@ -17,9 +17,20 @@ struct ProjectListView: View {
                     NavigationLink(value: p.id) { ProjectRow(project: p) }
                         .swipeActions { Button("Löschen", systemImage: "trash") { deleting = p }.tint(.red) }
                 }
+                if !store.foldersWithoutSession.isEmpty {
+                    Section("Ordner ohne lesbare Fotoliste") {
+                        ForEach(store.foldersWithoutSession, id: \.self) { folder in
+                            NavigationLink {
+                                UnindexedFolderView(folder: folder)
+                            } label: {
+                                Label(folder.lastPathComponent, systemImage: "folder.badge.questionmark")
+                            }
+                        }
+                    }
+                }
             }
             .overlay {
-                if store.projects.isEmpty {
+                if store.projects.isEmpty && store.foldersWithoutSession.isEmpty {
                     ContentUnavailableView {
                         Label("Noch keine Aufnahme", systemImage: "camera.viewfinder")
                     } description: {
@@ -66,8 +77,12 @@ struct ProjectListView: View {
 
 struct ProjectRow: View {
     var project: Project
+    @State private var separateCount = 0
+    @State private var checkFailed = false
 
     var body: some View {
+        let count = project.session.photos.count
+        let total = count == 1 ? "1 Foto" : "\(count) Fotos"
         HStack(spacing: 12) {
             Thumb(url: project.session.photos.last.map { project.folder.appending(path: $0.thumbnail) })
                 .frame(width: 64, height: 64)
@@ -75,9 +90,20 @@ struct ProjectRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(project.session.name).font(.headline)
                 Label(project.session.preset.title, systemImage: project.session.preset.symbol).font(.subheadline).foregroundStyle(.secondary)
-                Text("\(project.session.photos.count) Fotos · \(project.session.created.formatted(date: .abbreviated, time: .omitted))")
+                if separateCount > 0 {
+                    Text("\(total) in Serie · \(separateCount) separat")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.orange)
+                }
+                if checkFailed { Text("Dateiprüfung fehlgeschlagen").font(.footnote).foregroundStyle(.orange) }
+                Text((separateCount > 0 ? "" : total + " · ") + project.session.created.formatted(date: .abbreviated, time: .omitted))
                     .font(.footnote).foregroundStyle(.secondary)
             }
+        }
+        .task(id: project) {
+            let files = try? await DiskWriter.shared.inspectOriginals(in: project.folder, photos: project.session.photos)
+            guard !Task.isCancelled else { return }
+            separateCount = files?.count ?? 0
+            checkFailed = files == nil
         }
     }
 }

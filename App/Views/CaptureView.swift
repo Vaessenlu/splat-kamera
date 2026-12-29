@@ -39,7 +39,7 @@ struct CaptureView: View {
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
-    private var ready: Bool { model.phase == .live || model.phase == .station }
+    private var ready: Bool { model.canShoot && !closing }
 
     private var showsAR: Bool {
         switch model.phase {
@@ -49,7 +49,7 @@ struct CaptureView: View {
     }
 
     private func close() {
-        guard !closing else { return }
+        guard !closing, !model.isTakingPhoto else { return }
         closing = true
         Task {
             await model.close()
@@ -83,7 +83,7 @@ struct CaptureHUD: View {
 
                 if model.phase == .live, model.session.mode == .raw, model.lens == .tele { teleFrame }
                 if model.session.preset.usesRing, model.phase == .live { crosshair }
-                if model.phase == .resuming { resumeCard }
+                if model.phase == .resuming { resumeCard.padding(.top, model.captureResult == nil ? 0 : 44) }
 
                 if wide {
                     HStack(spacing: 14) {
@@ -114,6 +114,7 @@ struct CaptureHUD: View {
             Button("Schließen", systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly).font(.headline).foregroundStyle(.white)
                 .frame(width: 44, height: 44).background(.black.opacity(0.55), in: .circle)
+                .disabled(model.isTakingPhoto)
             if model.phase == .live { overlayPicker }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 6) {
@@ -173,10 +174,21 @@ struct CaptureHUD: View {
     // MARK: Hinweise
 
     @ViewBuilder private var hintArea: some View {
-        if let t = model.toast { banner(t.text, t.level) }
+        if let step = model.captureStep {
+            banner(step, .info)
+        } else {
+            if let result = model.captureResult { banner(result.text, result.level) }
+            if let t = model.toast { banner(t.text, t.level) }
+            guidance
+        }
+    }
+
+    @ViewBuilder private var guidance: some View {
         switch model.phase {
         case .live:
-            banner(model.advice.hint.text, model.advice.hint.level, progress: model.advice.progress)
+            if model.captureResult?.level != .problem {
+                banner(model.advice.hint.text, model.advice.hint.level, progress: model.advice.progress)
+            }
             if let t = framingHint { banner(t, .warning) }
             if model.focusWarning { banner("Motiv außerhalb des festen Schärfebereichs – unter „Mehr“ neu scharfstellen", .warning) }
         case .starting: banner("Umgebung wird erfasst – Telefon langsam bewegen", .info)
@@ -245,11 +257,11 @@ struct CaptureHUD: View {
             .padding(8)
             .background(.black.opacity(0.65), in: .rect(cornerRadius: 16))
             .overlay(alignment: .topTrailing) {
-                Text("\(model.session.activePhotos.count)").font(.caption.bold().monospacedDigit())
+                Text("\(model.session.photos.count)").font(.caption.bold().monospacedDigit())
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(Theme.accent, in: .capsule).foregroundStyle(.black)
                     .offset(x: 6, y: -6)
-                    .accessibilityLabel("\(model.session.activePhotos.count) Fotos im Abschnitt")
+                    .accessibilityLabel("\(model.session.photos.count) Fotos im Projekt")
             }
         }
         .buttonStyle(.plain)
@@ -314,14 +326,14 @@ struct CaptureHUD: View {
     }
 
     private var shutter: some View {
-        let ready = (model.phase == .live && model.tracking == .normal) || model.phase == .station
+        let ready = model.canShoot
         return Button { model.shutter() } label: {
             ZStack {
                 Circle().stroke(.white, lineWidth: 4).frame(width: 76, height: 76)
                 Circle().fill(model.advice.shouldShoot && model.phase == .live ? Theme.accent : .white).frame(width: 62, height: 62)
                 if model.busy { ProgressView().tint(.black) }
             }
-            .opacity(ready ? 1 : 0.4)
+            .opacity(ready || model.isTakingPhoto ? 1 : 0.4)
         }
         .buttonStyle(.plain)
         .disabled(!ready || model.busy)
@@ -345,6 +357,7 @@ struct CaptureHUD: View {
         Button("Mehr", systemImage: "slider.horizontal.3") { model.viewingOptions = true }
             .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
             .frame(width: 50, height: 50).background(.black.opacity(0.55), in: .circle)
+            .disabled(model.isTakingPhoto)
     }
 
     // MARK: Zustände

@@ -11,7 +11,15 @@ iPhone-App zum Fotografieren für Gaussian Splatting. Für iPhone 18 Pro Max und
 
 Mit **Nur 48 MP** zählen ausschließlich DNGs mit mindestens 48 Millionen Pixeln zur Serie. Zu kleine oder unklare Dateien bleiben im Projekt unter `Abweichungen/`. Sie erhalten keine Bildnummer und gehen weder in die Abdeckung noch in den Export der Kamerapositionen ein. Das Projekt-ZIP enthält auch diese Originale. Es wird nichts hochgerechnet. Bei älteren Projekten gilt die Vorgabe beim Fortsetzen für neue Bilder. Die bisherigen Fotos bleiben unverändert.
 
-Der Kameratest prüft Auflösung und feste Belichtung getrennt. Bei 48 MP hat die Auflösung Vorrang. Hält das iPhone die Belichtung nicht ein, wird das Bild markiert. Ist der erste Versuch zu klein, kann die App beim nächsten Auslösen eine zweite 48-MP-Einstellung verwenden. Dabei darf iOS die Belichtung ändern.
+Der Kameratest prüft Auflösung und feste Belichtung getrennt. Bei 48 MP hat die Auflösung Vorrang. Ohne bestätigten Kameratest startet das 15 Pro Max mit der 48-MP-Variante, bei der iOS die Belichtung anpassen darf. Weicht die Belichtung ab, wird das Bild markiert. Lehnt iOS die Einstellung ab oder liefert keine Datei, versucht die App bei geeigneten Kamerafehlern einmal die andere 48-MP-Variante. Bei einer gelieferten, aber zu kleinen Datei erfolgt ein weiterer Versuch erst beim nächsten Auslösen.
+
+## Wo ist mein Foto?
+
+Das kleine Zahlenfeld im Sucher zählt die Fotos der gesamten Projektserie. **Foto gespeichert** erscheint erst nach dem Schreiben von Bild und Fotoliste. Während die Kamera arbeitet, zeigt die App den aktuellen Schritt und lässt sich über das Kreuz erst danach schließen. Ohne brauchbare Raumkarte bleibt das RAW-Foto erhalten, sein Standort bleibt unsicher.
+
+Die Originale liegen in **Dateien → Auf meinem iPhone → Splat-Kamera → Projektordner**, getrennt von der Fotos-App. Die Auswertung zeigt auch separat gespeicherte Dateien und Originale ohne Eintrag in der Fotoliste. Ordner mit unlesbarer Fotoliste lassen sich zur Prüfung öffnen. Fehlende Standorte werden nicht ergänzt.
+
+Bei einem Fehler bleibt die Meldung bis zum nächsten Versuch im Sucher. Die letzten 40 Versuche stehen lokal in „Aufnahmeprotokoll.txt“ im Projektordner. Die Datei enthält die Kameraschritte und Fehlermeldungen. Beim Teilen des ganzen Ordners oder ZIPs ist sie enthalten.
 
 ## Zwei Aufnahmearten
 
@@ -45,7 +53,7 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
 1. Beim ersten Mal unter **Einstellungen → Kameratest** prüfen lassen, welches RAW-Format auf diesem Gerät die festen Werte einhält.
 2. **Neue Aufnahme** öffnen und das Motiv wählen. Bei gleichem Licht ein gespeichertes Umgebungsprofil wählen. Den Fokus nur bei gleichem Abstand übernehmen.
 3. Ohne Profil das Licht wählen und fünf Sekunden über das Motiv schwenken. Beim ersten Bild stellt die App scharf. Unter **Mehr → Umgebungsprofil speichern** einen Namen vergeben. Die Profile liegen getrennt von den Fotos auf dem Gerät.
-4. Den Hinweisen folgen. Auslösen mit dem Knopf, einer Lautstärke-Taste oder der Kamerasteuerung.
+4. Einmal mit dem Knopf, einer Lautstärke-Taste oder der Kamerasteuerung auslösen und ruhig halten. Die Speicherbestätigung und die Rückkehr des Suchers abwarten.
 5. In der Auswertung **Posen-Dateien erzeugen** und den Projektordner kopieren (USB oder „Dateien“ → „Auf meinem iPhone“ → „Splat-Kamera“).
 6. Am PC die DNGs einheitlich entwickeln:
 

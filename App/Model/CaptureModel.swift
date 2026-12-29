@@ -24,6 +24,15 @@ import SwiftUI
     }
     private(set) var session: ScanSession
     private(set) var busy = false
+    private(set) var captureStep: String?
+    private(set) var captureResult: Hint?
+    private var captureLog: [String] = []
+    var isTakingPhoto: Bool { captureStep != nil }
+    var canShoot: Bool {
+        guard !busy, !closed, editor == nil, !viewingMap, !viewingOptions, !confirmingDeletion else { return false }
+        if phase == .station { return true }
+        return phase == .live && (tracking == .normal || session.mode == .raw)
+    }
     private(set) var advice = StepAdvice(hint: Hint("Kamera startet …", .info), step: 0.3, progress: 0, shouldShoot: false)
     private(set) var framing: FramingAdvice
     private(set) var depth: DepthSummary?
@@ -95,7 +104,6 @@ import SwiftUI
     @ObservationIgnored private var stationTracked = false
     @ObservationIgnored private var pendingGrid: (DepthGrid, Pose)?
     @ObservationIgnored private var closed = false
-    @ObservationIgnored private var mapAsked: TimeInterval?
     @ObservationIgnored private var coverageReady = false
     @ObservationIgnored private var covered: [UUID: (Vec3, Set<SurfaceCoverage.Key>)] = [:]
     @ObservationIgnored private var lastDepthTime: TimeInterval = 0
@@ -142,10 +150,12 @@ import SwiftUI
         return RawCapability.fullSizeLenses
     }
 
-    private var tryBalanced = Set<Lens>()
+    private var nextFormat: [Lens: RawFormat] = [:]
     var rawFormat: RawFormat {
-        if session.requires48, tryBalanced.contains(lens) { return .pro48Balanced }
-        return RawCapability.format(lens, only48: session.requires48)
+        let desired = RawCapability.format(lens, only48: session.requires48)
+        let verified = nextFormat[lens] ?? RawCapability.tested48(lens) ?? RawCapability.tested(lens)
+        return RawCapturePlan(device: DeviceInfo.model, preferred: desired, verified: verified,
+                              only48: session.requires48).first
     }
     var lock: LockRecord? { session.lock(lens) }
     var landscape: Bool { turns % 2 == 0 }
@@ -192,8 +202,9 @@ import SwiftUI
         guard !closed else { return }
         closed = true
         redraw?.cancel()
-        work?.cancel()      // beendet nur Warteschleifen
-        await work?.value   // ein laufendes Foto wird noch fertig gespeichert
+        // Ein bereits angenommener Auslöser muss bis zur Dateisicherung laufen.
+        if !isTakingPhoto { work?.cancel() }
+        await work?.value
         await editor?.stop()
         editor = nil
         await persist()
@@ -223,15 +234,30 @@ import SwiftUI
             id = .invalid
         }
         id = app.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        let photo = isTakingPhoto ? work : nil
         Task {
+            await photo?.value
             await persist()
             end()
         }
     }
 
-    private func save() async {
-        do { try await DiskWriter.shared.save(session, in: folder) }
-        catch { say("Projekt ließ sich nicht speichern: \(error.localizedDescription)", .problem) }
+    @discardableResult private func save() async -> Bool {
+        do { try await DiskWriter.shared.save(session, in: folder); return true }
+        catch {
+            say("Projekt ließ sich nicht speichern. \(error.localizedDescription)", .problem)
+            return false
+        }
+    }
+
+    private func step(_ text: String) {
+        captureStep = text
+        captureLog.append(text)
+    }
+
+    private func finishCapture(_ text: String, _ level: HintLevel) {
+        captureResult = Hint(text, level)
+        captureLog.append(text)
     }
 
     func say(_ text: String, _ level: HintLevel) {
@@ -387,7 +413,6 @@ import SwiftUI
 
     private func becomeLive() {
         phase = .live
-        mapAsked = nil
         resumeIsSlow = false
         resumeExpected = nil
         stationMap = nil
@@ -784,28 +809,29 @@ import SwiftUI
     }
 
     func shutter() {
-        guard !viewingMap, !viewingOptions, !confirmingDeletion else { return }
+        guard canShoot else { return }
         guard !session.requires48 || (session.mode == .raw && rawFormat.is48 && RawCapability.fullSizeLenses.contains(lens)) else {
-            say("Für diese Aufnahme sind 48 MP erforderlich.", .problem)
+            captureResult = Hint("Kein Foto. Für diese Aufnahme sind 48 MP erforderlich.", .problem)
             return
         }
-        switch phase {
-        case .live:
-            guard tracking == .normal else { say("Erst Position finden lassen", .warning); return }
-            // Ohne brauchbare Karte fände ARKit nach dem RAW-Foto nicht zurück. Nach 8 Sekunden trotzdem erlauben.
-            if session.mode == .raw, !busy, let i = lastInfo, !i.mapReady {
-                let asked = mapAsked ?? i.time
-                mapAsked = asked
-                if i.time - asked < 8 {
-                    say("Raum wird noch erfasst – kurz langsam schwenken, dann zielen und auslösen", .warning)
-                    return
-                }
+        // Eine unvollständige Raumkarte entwertet den Standort, nie den Auslöser.
+        captureLog = [Date().ISO8601Format(), session.mode.rawValue, lens.deviceTitle]
+        captureResult = nil
+        toast = nil
+        step("Foto wird aufgenommen …")
+        run { [self] in
+            defer { captureStep = nil }
+            do {
+                if session.mode == .walk { try await shootWalk() }
+                else { try await shootRaw() }
+            } catch {
+                autoShoot = false
+                let stage = captureStep ?? "Aufnahme"
+                let reason = error as NSError
+                captureLog.append("\(reason.domain) \(reason.code)")
+                finishCapture("Kein Foto gespeichert. \(stage) \(error.localizedDescription)", .problem)
             }
-            mapAsked = nil
-            run { [self] in session.mode == .walk ? try await shootWalk() : try await shootRaw() }
-        case .station:
-            run { [self] in try await shootRaw() }
-        default: break
+            await DiskWriter.shared.logCapture(captureLog, in: folder)
         }
     }
 
@@ -871,6 +897,7 @@ import SwiftUI
                                  time: time, iso: iso, aperture: aperture, depth: shotDepth, blurPixels: blur, flags: flags)
         let url = folder.appending(path: record.file)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        step("JPG speichern …")
         let thumb = try await ImageFiles.writeUprightJPEG(PixelBox(buffer: frame.capturedImage), turns: t, exif: exifData, to: url)
         record.checkSharpness(await PhotoSharpness.check(jpeg: url, preview: thumb))
         await commit(record, thumbnail: thumb, grid: own ?? fallback, gridPose: own == nil ? before.pose : shotPose)
@@ -889,7 +916,7 @@ import SwiftUI
 
     private func shootRaw() async throws {
         if phase == .live { try await enterStation() }
-        guard phase == .station else { return }
+        guard phase == .station else { throw CameraError.setup }
         do {
             try await shootStation()
         } catch {
@@ -904,6 +931,7 @@ import SwiftUI
         guard session.lock(lens) != nil else { throw CameraError.setup }
         phase = .handover
         stationShots = 0
+        step("Kamera vorbereiten …")
         // Erst die Karte sichern, dann anhalten: So findet ARKit danach schnell zurück.
         stationMap = lastInfo?.mapReady == true ? try? await arSession.currentWorldMap() : nil
         let start = lastInfo?.pose ?? pose
@@ -917,16 +945,17 @@ import SwiftUI
         do {
             try await Task.sleep(for: .milliseconds(150)) // ARKit braucht einen Moment, bis die Kamera frei ist
             try await raw.start(lens)
-            var r = session.lock(lens)!
-            var a = try await raw.apply(r)
+            guard var r = session.lock(lens) else { throw CameraError.setup }
+            applied = nil
             if r.lensPosition == nil {
+                step("Scharfstellen …")
                 r.lensPosition = try await raw.focusOnce()
                 r.focusDistance = depth?.median
                 adoptFocus(r, for: lens)
-                a = try await raw.apply(r)
             }
-            applied = a
-            try await raw.prepare(rawFormat)
+            // Erst den Fokus bestimmen, dann alle Werte zusammen genau einmal setzen.
+            step("Kamerawerte einstellen …")
+            applied = try await raw.apply(r)
             phase = .station
             if let map = stationMap, session.photos.count % 5 == 0 {
                 let folder = folder
@@ -940,32 +969,60 @@ import SwiftUI
 
     private func shootStation() async throws {
         guard let r = session.lock(lens), applied != nil else { throw CameraError.setup }
-        let format = rawFormat
-        let blur = try await waitUntilStill(time: r.time, limit: .seconds(2))
+        let desired = rawFormat
+        step("Kurz ruhig halten …")
+        let blur = try await waitUntilStill(time: r.time, limit: .milliseconds(500))
         let t = motion.uprightTurns ?? turns
         turns = t
-        let motionSample = motion.recentBridge
+        let (capture, format) = try await RawCapturePlan.capture(first: desired, retryIf: { error in
+            guard !self.closed, UIApplication.shared.applicationState == .active else { return false }
+            if let camera = error as? CameraError {
+                switch camera {
+                case .noData, .rejected: return true
+                default: return false
+                }
+            }
+            return (error as NSError).domain == AVFoundationErrorDomain
+        }) { [self] format in
+            let retry = format != desired
+            step(retry ? "Zweiter Versuch mit 48 MP …" : "Foto aufnehmen …")
+            captureLog.append(format.rawValue)
+            let sample = motion.recentBridge
+            let elapsed = ProcessInfo.processInfo.systemUptime - stationTime
+            do {
+                let shot = try await raw.shoot(format, clockwiseTurns: t)
+                return (shot, sample, elapsed)
+            } catch {
+                let e = error as NSError
+                captureLog.append("\(e.domain) \(e.code) \(error.localizedDescription)")
+                throw error
+            }
+        }
+        let (shot, motionSample, elapsed) = capture
+        captureLog.append("\(shot.width)×\(shot.height) · \(shot.data.count) Bytes")
         let b = motionSample ?? GyroBridge(start: resumeExpected ?? pose)
         let issue = RawPositionIssue.atCapture(hasMap: stationMap != nil, trackingOK: stationTracked,
-                                                speed: stationSpeed, elapsed: ProcessInfo.processInfo.systemUptime - stationTime,
+                                                speed: stationSpeed, elapsed: elapsed,
                                                 turnedDegrees: b.turnedDegrees, inSeries: stationShots > 0, motionOK: motionSample != nil)
-        let shot = try await raw.shoot(format, clockwiseTurns: t)
+        step("DNG speichern …")
         guard RawFormat.accepts(width: shot.width, height: shot.height, only48: session.requires48) else {
             // Das Original bleibt erhalten. Keine Nummer, Position oder Fläche für dieses Foto vergeben.
             let file = "Abweichungen/\(UUID().uuidString).dng"
-            try await DiskWriter.shared.write(shot.data, to: folder.appending(path: file))
+            try await DiskWriter.shared.writeOriginal(shot.data, to: folder.appending(path: file))
             let size = shot.width > 0 && shot.height > 0 ? "\(shot.width) × \(shot.height)" : "Größe unbekannt"
-            let retry = session.requires48 && format == .pro48Speed
-            if retry { tryBalanced.insert(lens) }
+            if session.requires48 { nextFormat[lens] = RawCapturePlan.alternative(to: format) }
             series = false
-            let hint = retry ? "Erneut auslösen. iOS kann die Belichtung ändern." : "Bitte den Kameratest starten."
-            throw CameraError.rejected("\(size). DNG separat gesichert. \(hint)")
+            finishCapture("Separat gespeichert · \(size). Keine 48 MP bestätigt. Bitte erneut auslösen.", .warning)
+            return
         }
+        if session.requires48 { nextFormat[lens] = format }
         stationShots += 1
 
         let group = PhotoRecord.groupName(mode: .raw, format: shot.is48 ? format : .bayer12, lens: lens,
                                           orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation, device: DeviceInfo.model)
         let (number, name) = freeNumber { "raw/\(group)/\($0).dng" }
+        try await DiskWriter.shared.writeOriginal(shot.data, to: folder.appending(path: "raw/\(group)/\(name).dng"))
+        step("Foto ins Projekt eintragen …")
         var flags: Set<PhotoFlag> = []
         if let flag = r.exposureFlag(time: shot.time, iso: shot.iso, aperture: shot.aperture, mode: .raw) { flags.insert(flag) }
         if format.is48 && !shot.is48 { flags.insert(.smallerThanWanted) }
@@ -979,12 +1036,14 @@ import SwiftUI
                                  positionSigma: first ? 0.06 : 0.3, segment: session.segment, intrinsics: k, clockwiseTurns: t, pixelsUpright: false,
                                  lock: r, time: shot.time, iso: shot.iso, aperture: shot.aperture, depth: first ? depth : nil,
                                  blurPixels: blur, flags: flags)
-        try await DiskWriter.shared.write(shot.data, to: folder.appending(path: record.file))
         record.rawPositionIssue = issue
         record.checkSharpness(await PhotoSharpness.check(jpeg: nil, preview: shot.thumbnail))
         // Die Aufnahme ist bereits gesichert, auch wenn iOS jetzt unterbricht.
         await commit(record.checkedPosition(.notRecovered), thumbnail: shot.thumbnail, grid: nil, gridPose: lastGridPose)
         unanchored.append(record)
+        if shot.captureWarning, captureResult?.level == .good {
+            finishCapture("Foto \(number) gespeichert. Kamera meldet einen Fehler. Bitte prüfen.", .warning)
+        }
         if series { qualityWarning(record) }
         if flags.contains(.exposureDiffers) || flags.contains(.smallerThanWanted) {
             say(RawCapability.tested(lens) == nil
@@ -1020,8 +1079,15 @@ import SwiftUI
         markers.show(p, thumbnail: folder.appending(path: p.thumbnail))
         lastShot = ProcessInfo.processInfo.systemUptime
         lastMesh = 0
-        UIImpactFeedbackGenerator(style: p.mode == .raw || p.flags.isEmpty ? .medium : .heavy).impactOccurred()
-        await save()
+        let saved = await save()
+        if saved {
+            let size = RawFormat.isFullSize(width: p.intrinsics.width, height: p.intrinsics.height) ? "48 MP" : "\(p.intrinsics.width) × \(p.intrinsics.height)"
+            finishCapture("Foto \(p.number) gespeichert · \(size)", .good)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } else {
+            autoShoot = false
+            finishCapture("Original gespeichert. Eintrag im Projekt fehlgeschlagen. Unter „Dateien“ prüfen.", .problem)
+        }
         if session.photos.count % 10 == 0, DeviceInfo.freeGigabytes < 10 {
             say("Nur noch \(Int(DeviceInfo.freeGigabytes)) GB frei", .warning)
         }
@@ -1029,6 +1095,7 @@ import SwiftUI
 
     func undoLast() {
         guard let p = session.activePhotos.last, !busy, phase == .live else { return }
+        captureResult = nil
         session.photos.removeAll { $0.id == p.id }
         markers.remove(p.id)
         recountRing()
@@ -1068,5 +1135,16 @@ extension ARSession {
                 if let map { c.resume(returning: map) } else { c.resume(throwing: error ?? CameraError.setup) }
             }
         }
+    }
+}
+
+private extension DiskWriter {
+    /// Nur die letzten Versuche lokal im Projekt, ohne Bilder, Ortsdaten oder Projektnamen.
+    func logCapture(_ steps: [String], in folder: URL) {
+        let url = folder.appending(path: "Aufnahmeprotokoll.txt")
+        let previous = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let line = steps.joined(separator: " · ").replacingOccurrences(of: "\n", with: " ")
+        let recent = (previous.split(separator: "\n").suffix(39).map(String.init) + [line]).joined(separator: "\n")
+        try? write(Data(recent.utf8), to: url)
     }
 }

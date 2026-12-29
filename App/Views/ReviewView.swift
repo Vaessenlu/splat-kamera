@@ -10,7 +10,8 @@ struct ReviewView: View {
     @State private var selection: PhotoRecord?
     @State private var working = false
     @State private var warningsOnly = false
-    @State private var separateFiles = 0
+    @State private var separateFiles: ProjectOriginals?
+    @State private var fileCheckFailed = false
     @State private var status: String?
     @State private var zip: URL?
 
@@ -25,6 +26,13 @@ struct ReviewView: View {
     var body: some View {
         List {
             overview
+            if let separateFiles, separateFiles.count > 0 {
+                SeparateFilesSection(files: separateFiles, folder: project.folder)
+            }
+            if fileCheckFailed {
+                Label("Weitere Dateien konnten nicht geprüft werden. Öffne den Projektordner in „Dateien“.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
             if !report.active.isEmpty {
                 CoverageView(area: area, ring: report.ring, current: nil)
             }
@@ -56,10 +64,12 @@ struct ReviewView: View {
         }
         .navigationTitle(s.name)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            let count = project.separateFileCount
-            if count != separateFiles { zip = nil }
-            separateFiles = count
+        .task(id: project) {
+            let found = try? await DiskWriter.shared.inspectOriginals(in: project.folder, photos: s.photos)
+            guard !Task.isCancelled else { return }
+            if found != separateFiles { zip = nil }
+            separateFiles = found
+            fileCheckFailed = found == nil
         }
         .task(id: s) {
             coverage = nil
@@ -130,7 +140,7 @@ struct ReviewView: View {
     private var overview: some View {
         Section("Gesamtes Projekt") {
             VStack(alignment: .leading, spacing: 6) {
-                Label(s.photos.count == 1 ? "1 Foto" : "\(s.photos.count) Fotos", systemImage: s.preset.symbol)
+                Label(s.photos.count == 1 ? "1 Foto in Serie" : "\(s.photos.count) Fotos in Serie", systemImage: s.preset.symbol)
                     .font(.title2.bold())
                 if !s.photos.isEmpty {
                     Text("\(report.raw) RAW · \(report.jpg) JPG · \(report.large) mit 48 MP")
@@ -138,12 +148,6 @@ struct ReviewView: View {
                 }
             }
             .monospacedDigit()
-            if separateFiles > 0 {
-                Label("Separat gesicherte DNGs im Ordner „Abweichungen“ · \(separateFiles)", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                Text("Die Bildgröße passte nicht oder war unbekannt. Diese Dateien zählen nicht zur Fläche und fehlen in der Bildserie.")
-                    .font(.footnote)
-            }
             if !s.photos.isEmpty {
                 DisclosureGroup {
                     ForEach(PhotoFlag.allCases, id: \.self) { flag in
@@ -253,9 +257,9 @@ struct ReviewView: View {
     private var share: some View {
         Section {
             Button("Posen-Dateien erzeugen", systemImage: "doc.badge.gearshape") { export() }.disabled(working || s.photos.isEmpty)
-            Button("Ordner in „Dateien“ öffnen", systemImage: "folder") { openFolder() }
+            Button("Ordner in „Dateien“ öffnen", systemImage: "folder") { openDocumentsFolder(project.folder) }
             if let zip { ShareLink("ZIP teilen", item: zip) }
-            else { Button("Alles als ZIP packen", systemImage: "archivebox") { pack() }.disabled(working || (s.photos.isEmpty && separateFiles == 0)) }
+            else { Button("Alles als ZIP packen", systemImage: "archivebox") { pack() }.disabled(working || (s.photos.isEmpty && (separateFiles?.count ?? 0) == 0)) }
             if working { ProgressView() }
             if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
         } header: { Text("Weitergeben") } footer: {
@@ -307,12 +311,6 @@ struct ReviewView: View {
         }
     }
 
-    private func openFolder() {
-        guard var c = URLComponents(url: project.folder, resolvingAgainstBaseURL: false) else { return }
-        c.scheme = "shareddocuments"
-        if let u = c.url { UIApplication.shared.open(u) }
-    }
-
     private func pack() {
         working = true
         let folder = project.folder
@@ -321,6 +319,74 @@ struct ReviewView: View {
             working = false
         }
     }
+}
+
+/// Keine Standorte ergänzen. Ein Tipp auf den Dateinamen öffnet den zugehörigen Ordner.
+private struct SeparateFilesSection: View {
+    let files: ProjectOriginals
+    let folder: URL
+
+    var body: some View {
+        Section {
+            if !files.deviations.isEmpty {
+                fileList("Andere oder unbekannte Bildgröße", files.deviations)
+            }
+            if !files.unassigned.isEmpty {
+                fileList("Ohne Eintrag in der Fotoliste", files.unassigned)
+            }
+        } header: {
+            Label("Separat gespeichert · \(files.count)", systemImage: "folder")
+                .foregroundStyle(.orange)
+        } footer: {
+            Text("Tippe auf einen Dateinamen, um den Ordner zu öffnen. Diese Dateien bleiben außerhalb der Serie und zählen nicht zur Abdeckung.")
+        }
+    }
+
+    private func fileList(_ title: String, _ paths: [String]) -> some View {
+        DisclosureGroup("\(title) (\(paths.count))") {
+            ForEach(paths, id: \.self) { path in
+                Button {
+                    openDocumentsFolder(folder.appending(path: path).deletingLastPathComponent())
+                } label: {
+                    Label(path, systemImage: "folder")
+                        .font(.footnote).multilineTextAlignment(.leading)
+                }
+                .accessibilityHint("Enthaltenden Ordner in Dateien öffnen")
+            }
+        }
+    }
+}
+
+/// Auch wenn die Fotoliste fehlt, bleiben die Originale zugänglich.
+struct UnindexedFolderView: View {
+    let folder: URL
+    @State private var files: ProjectOriginals?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            Text("Die Fotoliste fehlt oder ist nicht lesbar. Die Dateien bleiben unverändert.")
+            Button("Projektordner öffnen", systemImage: "folder") { openDocumentsFolder(folder) }
+            if let files {
+                if files.count > 0 { SeparateFilesSection(files: files, folder: folder) }
+                else { Text("Keine Originaldateien gefunden.") }
+            } else if failed {
+                Text("Der Ordner konnte nicht geprüft werden.").foregroundStyle(.orange)
+            } else { ProgressView() }
+        }
+        .navigationTitle(folder.lastPathComponent)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: folder) {
+            files = try? await DiskWriter.shared.inspectOriginals(in: folder, photos: [])
+            failed = files == nil
+        }
+    }
+}
+
+@MainActor private func openDocumentsFolder(_ folder: URL) {
+    guard var c = URLComponents(url: folder, resolvingAgainstBaseURL: false) else { return }
+    c.scheme = "shareddocuments"
+    if let url = c.url { UIApplication.shared.open(url) }
 }
 
 @concurrent private func makeZip(_ folder: URL) async throws -> URL {

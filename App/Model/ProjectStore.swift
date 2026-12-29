@@ -13,8 +13,7 @@ struct Project: Identifiable, Hashable, Sendable {
     func hash(into h: inout Hasher) { h.combine(session.id) }
 
     var separateFileCount: Int {
-        let path = folder.appending(path: "Abweichungen").path
-        return (try? FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasSuffix(".dng") }.count) ?? 0
+        (try? ProjectOriginals(in: folder, photos: session.photos).count) ?? 0
     }
 
     static let sessionFile = "session.json"
@@ -29,6 +28,14 @@ actor DiskWriter {
     func write(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+    }
+
+    func writeOriginal(_ data: Data, to url: URL) throws {
+        try ProjectOriginals.write(data, to: url)
+    }
+
+    func inspectOriginals(in folder: URL, photos: [PhotoRecord]) throws -> ProjectOriginals {
+        try ProjectOriginals(in: folder, photos: photos)
     }
 
     func save(_ s: ScanSession, in folder: URL) throws {
@@ -69,6 +76,7 @@ actor DiskWriter {
 
 @MainActor @Observable final class ProjectStore {
     private(set) var projects: [Project] = []
+    private(set) var foldersWithoutSession: [URL] = []
     private(set) var profiles: [CameraProfile] = []
     private var profileReadError: (any Error)?
     var message: String?
@@ -107,12 +115,21 @@ actor DiskWriter {
                 message = "Die Umgebungsprofile konnten nicht geladen werden."
             }
         } else { profiles = [] }
-        let folders = (try? fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let folders = (try? fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: .skipsHiddenFiles)) ?? []
+        var withoutSession: [URL] = []
         projects = folders.compactMap { f in
+            guard let info = try? f.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  info.isDirectory == true, info.isSymbolicLink != true else { return nil }
             guard let d = try? Data(contentsOf: f.appending(path: Project.sessionFile)),
-                  let s = try? SessionCoding.decode(d) else { return nil }
+                  let s = try? SessionCoding.decode(d) else {
+                if ["raw", "bilder", "Abweichungen", Project.sessionFile].contains(where: { fm.fileExists(atPath: f.appending(path: $0).path) }) {
+                    withoutSession.append(f)
+                }
+                return nil
+            }
             return Project(folder: f, session: s)
         }.sorted { $0.session.created > $1.session.created }
+        foldersWithoutSession = withoutSession.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
     func create(name: String, preset: Preset, light: LightKind, profile: CameraProfile? = nil, keepFocus: Bool = false, setup: CaptureSetup, only48: Bool) throws -> Project {

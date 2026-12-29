@@ -184,13 +184,9 @@ enum CameraLock {
             guard ContinuousClock.now - start < .seconds(4) else { throw CameraError.noFocus }
             try await Task.sleep(for: .milliseconds(20))
         }
-        let p = d.lensPosition
-        if d.isLockingFocusWithCustomLensPositionSupported {
-            try d.lockForConfiguration()
-            d.setFocusModeLocked(lensPosition: p, completionHandler: nil)
-            d.unlockForConfiguration()
-        }
-        return Double(p)
+        // Beide Aufnahmepfade setzen die ermittelte Position danach in apply().
+        // Zwei unmittelbar aufeinanderfolgende Fokusbefehle würden sich überholen.
+        return Double(d.lensPosition)
     }
 
     /// Alles abschalten, was Bilder einer Serie unterschiedlich machen könnte. Nur mit gehaltener Gerätesperre aufrufen.
