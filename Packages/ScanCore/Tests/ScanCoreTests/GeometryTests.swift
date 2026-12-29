@@ -153,6 +153,35 @@ func look(from eye: Vec3, at target: Vec3) -> Pose {
         #expect(!cov.nearest(to: Vec3(0, 1, 0), radius: 1, limit: 10).isEmpty)
     }
 
+    @Test func coverageMatchesTheLens() {
+        let (pose, g) = grid(at: 0)
+        var tele = SurfaceCoverage(), wide = SurfaceCoverage(), ultra = SurfaceCoverage()
+        // Vorher eine breite Wand sehen, damit das 0,5x etwas am Rand kennt.
+        for x in stride(from: -3.0, through: 3, by: 1) { let (p, h) = grid(at: x); ultra.addSeen(h.samples(pose: p)) }
+        func shot(_ c: inout SurfaceCoverage, _ f: Double) -> Int {
+            c.addPhoto(pose: pose, intrinsics: Intrinsics(width: 4032, height: 3024, focal35mm: f), grid: g, gridPose: pose).count
+        }
+        let t = shot(&tele, 100), w = shot(&wide, 24), u = shot(&ultra, 13)
+        #expect(t * 6 < w && Double(u) > 1.5 * Double(w)) // nur in der Breite bekannt
+    }
+
+    @Test func removingAPhotoRestoresCoverage() {
+        var c = SurfaceCoverage()
+        let (a, g) = grid(at: 0)
+        c.addPhoto(from: a.position, samples: g.samples(pose: a))
+        let before = c.patches.mapValues { [$0.photos, Int($0.spread * 100)] }
+        let (b, h) = grid(at: 0.4)
+        let keys = c.addPhoto(from: b.position, samples: h.samples(pose: b))
+        c.removePhoto(from: b.position, keys: keys)
+        for (k, v) in before { #expect([c.patches[k]!.photos, Int(c.patches[k]!.spread * 100)] == v) }
+    }
+
+    @Test func vehicleRingsAreReachableByHand() {
+        let ring = RingCoverage(centre: Vec3(0, 0.7, 0), limits: Preset.vehicle.ringLimits)
+        let bands = [0.5, 1.4, 2.2].map { ring.cell(for: look(from: Vec3(3.4, $0, 0), at: Vec3(0, 0.7, 0)))?.band }
+        #expect(bands == [0, 1, 2])
+    }
+
     @Test func ringFillsUp() {
         var ring = RingCoverage(centre: .zero)
         #expect(ring.largestGap(band: 0) == 360)

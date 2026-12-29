@@ -15,7 +15,8 @@ struct CaptureView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             ARContainer(view: model.arView).ignoresSafeArea().opacity(showsAR ? 1 : 0)
-            if !showsAR { RawPreview(camera: model.raw).ignoresSafeArea() }
+            // Bleibt immer eingehängt: Erst beim Foto angehängt, würde sie die laufende Kamera noch einmal umbauen.
+            RawPreview(camera: model.raw).ignoresSafeArea().opacity(showsAR ? 0 : 1).allowsHitTesting(false)
             if model.phase == .metering {
                 MeterView(model: model, close: close)
             } else {
@@ -32,7 +33,9 @@ struct CaptureView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             await model.open()
         }
-        .onChange(of: scenePhase) { _, p in if p == .active { model.becameActive() } }
+        .onChange(of: scenePhase) { old, p in
+            if p == .active { model.becameActive() } else if old == .active { model.resignActive() }
+        }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
@@ -79,6 +82,7 @@ struct CaptureHUD: View {
                     .padding(.leading, 14)
                     .padding(.bottom, wide ? 14 : 168)
 
+                if model.phase == .live, model.session.mode == .raw, model.lens == .tele { teleFrame }
                 if model.session.preset.usesRing, model.phase == .live { crosshair }
                 if model.phase == .resuming { resumeCard }
 
@@ -193,6 +197,21 @@ struct CaptureHUD: View {
         }
     }
 
+    /// Das Live-Bild kommt von der Hauptkamera. Der Rahmen zeigt ungefähr, was das 4x aufnimmt.
+    private var teleFrame: some View {
+        GeometryReader { g in
+            let tall = g.size.height > g.size.width
+            let long = max(max(g.size.width, g.size.height), min(g.size.width, g.size.height) * 4 / 3)
+                * Lens.wide.nominalFocal35 / Lens.tele.nominalFocal35
+            RoundedRectangle(cornerRadius: 4).stroke(.white, lineWidth: 2)
+                .frame(width: tall ? long * 0.75 : long, height: tall ? long : long * 0.75)
+                .position(x: g.size.width / 2, y: g.size.height / 2)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private var crosshair: some View {
         VStack(spacing: 10) {
             Image(systemName: "plus").font(.title2.weight(.light)).foregroundStyle(.white.opacity(0.8)).accessibilityHidden(true)
@@ -295,7 +314,7 @@ struct CaptureOptions: View {
         NavigationStack {
             Form {
                 Section("Auslösen") {
-                    if model.session.mode == .walk { Toggle("Automatisch auslösen beim Gehen", isOn: $model.autoShoot) }
+                    if model.session.mode == .walk { Toggle("Automatisch auslösen, sobald du kurz stehst", isOn: $model.autoShoot) }
                     else { Toggle("Serie: mehrere RAW-Fotos je Stelle", isOn: $model.series) }
                 }
                 Section {

@@ -1,3 +1,4 @@
+@preconcurrency import ARKit
 import Foundation
 import Observation
 import ScanCore
@@ -33,6 +34,13 @@ actor DiskWriter {
         e.outputFormat = .binary
         try write(e.encode(c), to: folder.appending(path: Project.coverageFile))
     }
+
+    func save(_ map: ARWorldMap, in folder: URL) throws {
+        try write(NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true), to: folder.appending(path: Project.mapFile))
+    }
+
+    /// Läuft in derselben Reihenfolge wie das Schreiben, damit eine alte Karte nicht wieder auftaucht.
+    func removeMap(in folder: URL) { try? FileManager.default.removeItem(at: folder.appending(path: Project.mapFile)) }
 
     func loadCoverage(in folder: URL) -> SurfaceCoverage? {
         guard let d = try? Data(contentsOf: folder.appending(path: Project.coverageFile)) else { return nil }

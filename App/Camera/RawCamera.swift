@@ -86,6 +86,7 @@ actor RawCamera {
         try dev.lockForConfiguration()
         dev.videoZoomFactor = 1
         dev.unlockForConfiguration()
+        LensFOV.store(dev)
         device = dev
     }
 
@@ -117,7 +118,9 @@ actor RawCamera {
     }
 
     func meter(greyCard: Bool) -> MeterSample? {
-        guard let d = device else { return nil }
+        // Ohne laufendes Bild melden die Werte 0 oder Reste von vorher.
+        guard let d = device, session.isRunning, !session.isInterrupted,
+              d.lensAperture > 0, d.iso > 0, d.exposureDuration.seconds > 0 else { return nil }
         let raw = greyCard ? d.grayWorldDeviceWhiteBalanceGains : d.deviceWhiteBalanceGains
         let m = d.maxWhiteBalanceGain
         let g = AVCaptureDevice.WhiteBalanceGains(redGain: min(max(raw.redGain, 1), m), greenGain: min(max(raw.greenGain, 1), m),

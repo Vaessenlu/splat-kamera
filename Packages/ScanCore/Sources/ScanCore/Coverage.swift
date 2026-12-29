@@ -132,13 +132,73 @@ public struct SurfaceCoverage: Sendable, Codable {
     }
 
     /// Ein gültiges Foto von `camera` aus.
-    public mutating func addPhoto(from camera: Vec3, samples: [SurfaceSample]) {
+    /// Liefert die getroffenen Stücke, damit sich das Foto wieder abziehen lässt.
+    @discardableResult
+    public mutating func addPhoto(from camera: Vec3, samples: [SurfaceSample]) -> Set<Key> {
+        var hit = touched(from: camera, samples: samples)
+        count(&hit, from: camera)
+        return hit
+    }
+
+    /// Foto mit einem beliebigen Objektiv. Das Tiefenbild stammt immer von der Hauptkamera:
+    /// Beim 4x zählt nur der Teil, der wirklich im Foto liegt; beim 0,5x kommen schon bekannte Flächen am Rand dazu.
+    @discardableResult
+    public mutating func addPhoto(pose: Pose, intrinsics k: Intrinsics, grid: DepthGrid, gridPose: Pose) -> Set<Key> {
+        let samples = grid.samples(pose: gridPose).filter { k.contains(pose.toCamera($0.point)) }
+        var hit = touched(from: pose.position, samples: samples)
+        if k.fovWidth > grid.intrinsics.fovWidth + 5 {
+            hit.formUnion(outside(pose: pose, intrinsics: k, grid: grid.intrinsics, gridPose: gridPose))
+        }
+        count(&hit, from: pose.position)
+        return hit
+    }
+
+    /// Bekannte Stücke im Foto, aber außerhalb des Tiefenbildes; grobe Verdeckungsprüfung über ein 24x18-Raster.
+    private func outside(pose: Pose, intrinsics k: Intrinsics, grid: Intrinsics, gridPose: Pose) -> Set<Key> {
+        let g = k.scaled(toWidth: 24, height: 18)
+        var nearest = [Double](repeating: .infinity, count: 24 * 18)
+        var list: [(Key, Int, Double)] = []
+        for (key, q) in patches where (q.point - pose.position).scanLength < 8 {
+            let c = pose.toCamera(q.point)
+            guard g.contains(c), let p = g.project(c) else { continue }
+            let i = Int(p.v) * 24 + Int(p.u)
+            nearest[i] = min(nearest[i], -c.z)
+            if !grid.contains(gridPose.toCamera(q.point)), (pose.position - q.point).scanAngle(to: q.normal) <= Self.maxIncidence {
+                list.append((key, i, -c.z))
+            }
+        }
+        return Set(list.filter { $0.2 < nearest[$0.1] + 0.5 }.map(\.0))
+    }
+
+    /// Gegenstück zu `addPhoto`, wenn ein Foto gelöscht wird.
+    public mutating func removePhoto(from camera: Vec3, keys: Set<Key>) {
+        for k in keys {
+            guard var p = patches[k], p.photos > 0 else { continue }
+            let dir = (camera - p.point).scanUnit
+            p.photos -= 1
+            if p.directions.count > p.photos,
+               let i = p.directions.indices.min(by: { p.directions[$0].scanAngle(to: dir) < p.directions[$1].scanAngle(to: dir) }) {
+                p.directions.remove(at: i)
+            }
+            p.spread = 0
+            for (i, a) in p.directions.enumerated() {
+                for b in p.directions[(i + 1)...] { p.spread = max(p.spread, a.scanAngle(to: b)) }
+            }
+            patches[k] = p
+        }
+    }
+
+    private mutating func touched(from camera: Vec3, samples: [SurfaceSample]) -> Set<Key> {
         var hit: Set<Key> = []
         for s in samples {
             let dir = (camera - s.point).scanUnit
             guard dir.scanAngle(to: s.normal) <= Self.maxIncidence, let k = note(s) else { continue }
             hit.insert(k)
         }
+        return hit
+    }
+
+    private mutating func count(_ hit: inout Set<Key>, from camera: Vec3) {
         for k in hit {
             guard var p = patches[k] else { continue }
             let dir = (camera - p.point).scanUnit
@@ -167,15 +227,20 @@ public struct SurfaceCoverage: Sendable, Codable {
     }
 }
 
-/// Rundum-Abdeckung für Objekte und Fahrzeuge: 30 Sektoren zu 12° in drei Höhenringen.
+/// Rundum-Abdeckung für Objekte, Fahrzeuge und Personen: 30 Sektoren zu 12° in drei Höhenringen.
 public struct RingCoverage: Sendable, Codable, Hashable {
     public static let sectors = 30
-    public static let bands: [ClosedRange<Double>] = [-30...12, 12...40, 40...85]
 
     public var centre: Vec3
     public private(set) var counts = [[Int]](repeating: [Int](repeating: 0, count: 30), count: 3)
 
-    public init(centre: Vec3) { self.centre = centre }
+    /// Grenzwinkel zwischen den Ringen in Grad; nil = 12 und 40 (kleine Objekte).
+    public var limits: [Double]?
+
+    public init(centre: Vec3, limits: [Double]? = nil) {
+        self.centre = centre
+        self.limits = limits
+    }
 
     /// Sektor und Ring eines Standorts. Blickt die Kamera am Objekt vorbei, gibt es keinen.
     public func cell(for pose: Pose) -> (band: Int, sector: Int)? {
@@ -183,7 +248,9 @@ public struct RingCoverage: Sendable, Codable, Hashable {
         guard v.scanLength > 0.05, pose.forward.scanAngle(to: -v) < 35 else { return nil }
         let azimuth = atan2(v.z, v.x) * 180 / .pi
         let elevation = atan2(v.y, (v.x * v.x + v.z * v.z).squareRoot()) * 180 / .pi
-        guard let band = Self.bands.firstIndex(where: { $0.contains(elevation) }) else { return nil }
+        guard (-30...85).contains(elevation) else { return nil }
+        let l = limits ?? [12, 40]
+        let band = elevation < l[0] ? 0 : elevation < l[1] ? 1 : 2
         let positive = azimuth < 0 ? azimuth + 360 : azimuth
         return (band, min(Self.sectors - 1, Int(positive / (360 / Double(Self.sectors)))))
     }

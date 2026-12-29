@@ -126,6 +126,18 @@ public enum Preset: String, Sendable, Codable, CaseIterable, Identifiable {
     /// Wird das Motiv umrundet?
     public var usesRing: Bool { self == .object || self == .vehicle || self == .person }
 
+    /// Grenzwinkel der Höhenringe. Um ein Auto oder eine Person kommt man aus der Hand nicht höher als etwa 25°.
+    public var ringLimits: [Double]? { self == .vehicle || self == .person ? [5, 17] : nil }
+
+    /// Wie weit die Motivmitte hinter der angepeilten Oberfläche liegt, in Metern.
+    public func centreOffset(distance z: Double) -> Double {
+        switch self {
+        case .vehicle: 0.9
+        case .person: 0.15
+        default: 0.25 * z
+        }
+    }
+
     public var guide: String {
         switch self {
         case .room:

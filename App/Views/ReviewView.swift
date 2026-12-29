@@ -18,7 +18,7 @@ struct ReviewView: View {
                     .frame(height: 300)
                     .listRowInsets(EdgeInsets())
                     .overlay { if s.photos.isEmpty { Text("Noch keine Fotos").foregroundStyle(.secondary) } }
-                Button("Weiter aufnehmen", systemImage: "camera.fill", action: capture)
+                Button("Weiter aufnehmen", systemImage: "camera.fill", action: capture).disabled(working)
             } footer: {
                 Text("Ziehen zum Drehen, zwei Finger zum Vergrößern. Grün: exakte Position, blau: geschätzt (RAW), orange: bitte prüfen.")
             }
@@ -33,7 +33,8 @@ struct ReviewView: View {
         }
         .navigationTitle(s.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task { coverage = await DiskWriter.shared.loadCoverage(in: project.folder) }
+        .task(id: s) { coverage = await DiskWriter.shared.loadCoverage(in: project.folder) }
+        .onChange(of: s) { zip = nil; status = nil } // neue Fotos: altes ZIP verwerfen
     }
 
     private var overview: some View {
@@ -109,6 +110,7 @@ struct ReviewView: View {
         Task {
             do {
                 try await DiskWriter.shared.export(s, coverage: coverage, in: project.folder)
+                zip = nil
                 status = "Im Ordner „export“ gespeichert: COLMAP, transforms.json und RealityScan-CSV."
             } catch { status = error.localizedDescription }
             working = false

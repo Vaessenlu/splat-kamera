@@ -62,7 +62,7 @@ public enum Exporter {
         out["colmap/paare.txt"] = pairs(photos).map { "\($0.0) \($0.1)" }.joined(separator: "\n") + "\n"
         out["realityscan.csv"] = scale
 
-        // nerfstudio
+        // nerfstudio: Pfade gelten relativ zur Datei, die unter export/abschnitt-N/ liegt.
         var frames: [String] = []
         for p in photos {
             let w = world(p), k = p.uprightIntrinsics
@@ -70,7 +70,7 @@ public enum Exporter {
             func row(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> String { "[\(n(a, 9)), \(n(b, 9)), \(n(c, 9)), \(n(d))]" }
             let m = [row(x.x, y.x, z.x, t.x), row(x.y, y.y, z.y, t.y), row(x.z, y.z, z.z, t.z), "[0, 0, 0, 1]"].joined(separator: ", ")
             frames.append("""
-                {"file_path": "bilder/\(p.developedName)", "w": \(k.width), "h": \(k.height), \
+                {"file_path": "../../bilder/\(p.developedName)", "w": \(k.width), "h": \(k.height), \
             "fl_x": \(n(k.fx, 3)), "fl_y": \(n(k.fy, 3)), "cx": \(n(k.cx, 3)), "cy": \(n(k.cy, 3)), \
             "transform_matrix": [\(m)]}
             """)
@@ -85,7 +85,7 @@ public enum Exporter {
         for i in photos.indices {
             for j in photos.indices where j > i {
                 let a = photos[i], b = photos[j]
-                if a.number + 3 >= b.number || overlap(a, b) > 0.2 { out.append((a.developedName, b.developedName)) }
+                if a.number + 3 >= b.number || overlap(a, b) > 0.2 || overlap(b, a) > 0.2 { out.append((a.developedName, b.developedName)) }
             }
         }
         return out

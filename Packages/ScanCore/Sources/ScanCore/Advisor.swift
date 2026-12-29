@@ -38,7 +38,8 @@ public enum Advisor {
         1.5 / tan(verticalFOV * .pi / 360)
     }
 
-    public static func framing(preset: Preset, depth: DepthSummary?, longFOV: [Lens: Double] = [:]) -> FramingAdvice {
+    /// - Parameter current: Objektiv der laufenden Serie. Mitten in einer Runde wird kein Wechsel empfohlen.
+    public static func framing(preset: Preset, depth: DepthSummary?, longFOV: [Lens: Double] = [:], current: Lens? = nil) -> FramingAdvice {
         func vertical(_ l: Lens, _ o: ImageOrientation) -> Double {
             let nominal = Intrinsics(width: 4, height: 3, focal35mm: l.nominalFocal35).fovWidth
             let long = longFOV[l] ?? nominal
@@ -53,8 +54,8 @@ public enum Advisor {
             return FramingAdvice(lens: .ultraWide, orientation: .portrait,
                                  reason: "Hochkant: Boden und Decke zusammen im Bild")
         case .room:
-            if let z, z > 3.2 {
-                let fits = z >= roomFitDistance(verticalFOV: vertical(.wide, .landscape))
+            if current.map({ $0 != .ultraWide }) ?? (z.map { $0 > 3.2 } ?? false) {
+                let fits = (z ?? 4) >= roomFitDistance(verticalFOV: vertical(.wide, .landscape))
                 return FramingAdvice(lens: .wide, orientation: fits ? .landscape : .portrait,
                                      reason: "Genug Abstand: 1x zeigt mehr Details")
             }
@@ -98,37 +99,38 @@ public enum Advisor {
                               progress: 1, shouldShoot: true)
         }
 
-        var near = shots[0], nearDistance = Double.infinity
-        var linked = Double.infinity // nächstes Foto mit ähnlicher Blickrichtung
-        for s in shots {
-            let d = (s.position - pose.position).scanLength
-            if d < nearDistance { nearDistance = d; near = s }
-            if s.forward.scanAngle(to: pose.forward) < 35 { linked = min(linked, d) }
+        // Erlaubter Schritt je Kameraachse. Beim Herangehen (z) zählt der nahe Bereich, höchstens etwa halbieren.
+        let sx = step(z: z, fov: sensor.fovWidth, overlap: preset.overlap, maxAngle: preset.maxAngle)
+        let sy = step(z: z, fov: sensor.fovHeight, overlap: preset.overlap, maxAngle: preset.maxAngle)
+        let sz = 0.6 * min(max(depth?.near ?? z, 0.2), z)
+        func units(_ s: Pose) -> Double {
+            let d = pose.rotation.inverse.rotate(pose.position - s.position)
+            return Vec3(d.x / sx, d.y / sy, d.z / sz).scanLength
         }
 
-        // Bildwinkel entlang der Bewegung seit dem nächsten Foto.
-        let move = pose.rotation.inverse.rotate(pose.position - near.position)
-        let fov = abs(move.x) >= abs(move.y) ? sensor.fovWidth : sensor.fovHeight
-        let target = step(z: z, fov: fov, overlap: preset.overlap, maxAngle: preset.maxAngle)
+        // Nur Fotos mit ähnlicher Blickrichtung zählen: Auf dem Rückweg im Flur sind die vom Hinweg keine Nachbarn.
+        let limit = min(35, 0.8 * min(sensor.fovWidth, sensor.fovHeight))
+        let aligned = shots.filter { $0.forward.scanAngle(to: pose.forward) < limit }
+        let near = aligned.min { units($0) < units($1) } ?? shots[shots.count - 1]
+        let nearDistance = (near.position - pose.position).scanLength
+        let u = units(near), last = units(shots[shots.count - 1])
         let turned = near.forward.scanAngle(to: pose.forward)
         let parallax = atan2(nearDistance, z) * 180 / .pi
-        let progress = min(1, nearDistance / target)
-        let ready = nearDistance >= target * 0.95 || (nearDistance >= target * 0.5 && turned >= 15)
+        let target = u > 1e-6 ? nearDistance / u : min(sx, sy)
+        // Zweite Bedingung: neue Runde in anderer Höhe. Sie liegt näher an der alten Runde als ein voller Schritt.
+        let ready = u >= 0.95 || (u >= 0.45 && last >= 0.95) || (u >= 0.5 && turned >= 15)
 
         func advice(_ t: String, _ l: HintLevel, shoot: Bool = false) -> StepAdvice {
-            StepAdvice(hint: Hint(t, l), step: target, progress: progress, shouldShoot: shoot)
+            StepAdvice(hint: Hint(t, l), step: target, progress: min(1, u), shouldShoot: shoot)
         }
 
-        if linked == .infinity || linked > target * 2.5 {
-            // Ein Foto hier verbindet sich kaum noch mit den anderen.
-            let text = linked == .infinity ? "Zu weit gedreht – langsam zurückdrehen" : "Zu weit weg – näher an die letzten Fotos"
-            return advice(text, .problem)
-        }
-        if turned > 10 && parallax < minParallax {
+        if aligned.isEmpty { return advice("Neue Blickrichtung – langsam drehen oder hier von Hand auslösen", .problem) }
+        if u > 2.5 { return advice("Zu weit weg – näher an die letzten Fotos", .problem) }
+        if turned > min(10, limit / 2) && parallax < minParallax {
             return advice("Nicht nur drehen – einen Schritt gehen", .warning)
         }
         if ready { return advice("Jetzt auslösen", .good, shoot: true) }
-        let cm = max(1, Int(((target * 0.95 - nearDistance) * 100).rounded()))
+        let cm = max(1, Int(((0.95 - u) * target * 100).rounded()))
         return advice("Noch \(cm) cm weiter", .info)
     }
 }

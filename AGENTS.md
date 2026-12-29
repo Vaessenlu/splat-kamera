@@ -30,7 +30,7 @@ Die App selbst lässt sich nur auf macOS übersetzen: Push auf `main` baut sie i
 1. **ARKit und `AVCaptureSession` laufen nie gleichzeitig.** Reihenfolge: Weltkarte sichern, `pause()`, 150 ms warten, eigene Sitzung starten; zurück mit `initialWorldMap`.
 2. Feste Belichtung gilt laut Apple nur mit `photoQualityPrioritization = .speed`. 48 MP mit festen Werten ist nicht von Apple dokumentiert, deshalb prüft die App jede Datei. **Nie „gesperrt“ behaupten, wenn die Datei abweicht.**
 3. `.quality` nie mit RAW oder während ARKit verwenden (Absturz). Fotoeinstellungen nie wiederverwenden (Absturz). Werte vor dem Setzen auf den erlaubten Bereich begrenzen und `supportsExposureModeCustom` fragen (Absturz).
-4. In `async`-Funktionen bei `setExposureModeCustom`, `setWhiteBalanceModeLocked`, `setFocusModeLocked` immer `completionHandler: nil` angeben, sonst wählt Swift die `async`-Variante.
+4. In `async`-Funktionen bei `setExposureModeCustom`, `setWhiteBalanceModeLocked`, `setFocusModeLocked` das Argument `completionHandler:` immer ausschreiben, sonst wählt Swift die `async`-Variante. Die Befehle wirken verzögert: `CameraLock.apply` wartet auf alle Rückmeldungen.
 5. Nach Objektivwechsel, Neustart der Sitzung oder Unterbrechung misst iOS neu: feste Werte erneut setzen.
 6. Weißabgleich-Verstärkungen gelten nur für eine Kamera. Zwischen Objektiven über Kelvin und Tönung umrechnen.
 7. `activeFormat` nie selbst setzen; nur die Voreinstellung `.photo` liefert 48 MP.
@@ -40,6 +40,8 @@ Die App selbst lässt sich nur auf macOS übersetzen: Push auf `main` baut sie i
 11. `session.json` ist das maßgebliche Format. Neue Felder optional anlegen, damit alte Projekte lesbar bleiben.
 
 12. Das Repo ist öffentlich: keine Kundennamen, persönlichen Daten, Zugangsdaten oder Herstellernamen von Scannern einchecken.
+
+13. Hinweise und Abdeckung sind mit simulierten Rundgängen getestet (`AdvisorTests`). Bei Änderungen dort zuerst den Test erweitern.
 
 ## Noch offen (braucht das echte Gerät)
 

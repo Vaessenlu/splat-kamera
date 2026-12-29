@@ -99,7 +99,8 @@ public enum ExposurePlanner {
         if rawISO > l.maxISO * 1.05 { notes.append(.tooDark) }
         if rawISO < l.minISO * 0.95 { notes.append(.tooBright) }
         if iso > isoTarget * 1.05 { notes.append(.noisy) }
-        if time > 1 / 99 { notes.append(.holdStill) }
+        // Deutlich länger als aus der Hand sinnvoll (beim 4x schon bei 1/100 s).
+        if time > 1.0 / 99 || time > wanted * 6 { notes.append(.holdStill) }
         if spreadEV > 4 { notes.append(.highContrast) }
         return ExposurePlan(time: time, iso: iso, notes: notes)
     }

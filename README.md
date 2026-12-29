@@ -46,6 +46,8 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
    python werkzeuge/entwickeln.py <Projektordner>
    ```
 
+   Mit `--breite 4032` werden die Bilder kleiner und es entstehen passende Posen-Dateien unter `export-angepasst/`.
+
 ## Projektordner
 
 ```
@@ -53,6 +55,7 @@ session.json      alles Wichtige je Foto: Pose, Kamera, Soll- und Ist-Belichtung
 raw/<Gruppe>/     DNG in Sensorlage
 bilder/<Gruppe>/  fertige, aufrechte JPGs (Rundgang direkt, RAW nach dem Entwickeln)
 export/abschnitt-N/  COLMAP (sparse/0, kamerazentren.txt, paare.txt), transforms.json, realityscan.csv
+export-angepasst/ dasselbe, passend zu verkleinerten Bildern oder TIFFs
 karte.arworldmap  damit die App den Ort wiedererkennt
 ```
 

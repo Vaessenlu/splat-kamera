@@ -129,8 +129,8 @@ final class ARBridge: NSObject, ARSessionDelegate {
 
     // `delegateQueue` ist nicht gesetzt: Alle Aufrufe kommen auf dem Hauptthread.
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        let i = info(frame)
-        MainActor.assumeIsolated { onFrame(i) }
+        let i = info(frame), call = onFrame
+        MainActor.assumeIsolated { call(i) }
     }
 
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { report(anchors) }
@@ -142,12 +142,13 @@ final class ARBridge: NSObject, ARSessionDelegate {
             return (id, Pose(a.transform))
         }
         guard !list.isEmpty else { return }
-        MainActor.assumeIsolated { onAnchors(list) }
+        let call = onAnchors
+        MainActor.assumeIsolated { call(list) }
     }
 
     func session(_ session: ARSession, didFailWithError error: any Error) {
-        let text = error.localizedDescription
-        MainActor.assumeIsolated { onFailure(text) }
+        let text = error.localizedDescription, call = onFailure
+        MainActor.assumeIsolated { call(text) }
     }
 
     func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }

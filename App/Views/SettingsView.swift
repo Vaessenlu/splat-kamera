@@ -11,6 +11,7 @@ struct SettingsView: View {
                     LabeledContent(l.title, value: RawCapability.tested(l)?.title ?? "nicht geprüft")
                 }
                 Button(tester.running ? "Test läuft …" : "Kameratest starten", systemImage: "checklist") { tester.start() }.disabled(tester.running)
+                if tester.running { Button("Test abbrechen", role: .cancel) { tester.cancel() } }
                 if tester.running { ProgressView(value: tester.progress) }
                 ForEach(tester.lines, id: \.self) { Text($0).font(.footnote.monospaced()) }
             } header: { Text("RAW-Format je Objektiv") } footer: {
@@ -31,6 +32,8 @@ struct SettingsView: View {
         }
         .navigationTitle("Einstellungen")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(tester.running) // sonst liefe die Kamera weiter, während ARKit startet
+        .onDisappear { tester.cancel() }
     }
 
     private func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "?" }

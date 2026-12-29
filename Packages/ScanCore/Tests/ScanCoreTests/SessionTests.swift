@@ -47,6 +47,7 @@ func record(_ number: Int, _ pose: Pose, turns: Int = 0, group: String = "raw48_
         #expect(f["colmap/paare.txt"]!.contains("raw48_1x_quer/0001.jpg raw48_1x_quer/0002.jpg"))
         let j = try JSONSerialization.jsonObject(with: Data(f["transforms.json"]!.utf8)) as! [String: Any]
         let frames = j["frames"] as! [[String: Any]]
+        #expect((frames[0]["file_path"] as! String).hasPrefix("../../bilder/"))
         #expect(frames.count == 4 && (frames[0]["transform_matrix"] as! [[Double]]).count == 4)
         #expect(Exporter.files(for: s, segment: 2, points: []).isEmpty)
     }
@@ -85,6 +86,65 @@ extension PhotoRecord {
         #expect(at(0.02, turn: 20).hint.level == .warning)  // nur gedreht
         #expect(at(0.02, turn: 80).hint.level == .problem)  // keine Verbindung mehr
         #expect(at(3).hint.level == .problem)               // zu weit weg
+    }
+
+    /// Drei Runden in verschiedenen Höhen: Jede muss von selbst wieder Fotos anfordern.
+    @Test func everyHeightGetsPhotos() {
+        for (half, z, k) in [(1.0, 3.5, Intrinsics(width: 4032, height: 3024, focal35mm: 13)), (5.0, 5.0, main)] {
+            var shots: [Pose] = [], counts: [Int] = []
+            for h in [0.6, 1.4, 2.1] {
+                let before = shots.count
+                for i in 0..<720 {
+                    let a = Double(i) / 2 * .pi / 180
+                    let eye = Vec3(half * cos(a), h, half * sin(a))
+                    let p = look(from: eye, at: Vec3(0, h, 0))
+                    if Advisor.next(preset: .room, pose: p, shots: shots, depth: DepthSummary(median: z, near: z * 0.6, far: z * 1.5), sensor: k).shouldShoot { shots.append(p) }
+                }
+                counts.append(shots.count - before)
+            }
+            #expect(counts.min()! >= 6 && Double(counts.min()!) > 0.6 * Double(counts.max()!), "\(counts)")
+        }
+    }
+
+    @Test func corridorBackAndForth() {
+        let k = Intrinsics(width: 4032, height: 3024, focal35mm: 13), d = DepthSummary(median: 2, near: 1, far: 5)
+        var shots: [Pose] = []
+        for i in 0..<200 {
+            let p = look(from: Vec3(0, 1.4, -Double(i) * 0.05), at: Vec3(0, 1.4, -100))
+            if Advisor.next(preset: .corridor, pose: p, shots: shots, depth: d, sensor: k).shouldShoot { shots.append(p) }
+        }
+        #expect(shots.count > 8)
+        let turned = look(from: Vec3(0, 1.4, -9.9), at: Vec3(0, 1.4, 100))
+        #expect(Advisor.next(preset: .corridor, pose: turned, shots: shots, depth: d, sensor: k).hint.level == .problem)
+        shots.append(turned) // von Hand ausgelöst
+        let before = shots.count
+        for i in 0..<200 {
+            let p = look(from: Vec3(0, 1.4, -9.9 + Double(i) * 0.05), at: Vec3(0, 1.4, 100))
+            let a = Advisor.next(preset: .corridor, pose: p, shots: shots, depth: d, sensor: k)
+            #expect(a.hint.level != .problem)
+            if a.shouldShoot { shots.append(p) }
+        }
+        #expect(shots.count - before > 8)
+    }
+
+    @Test func gettingCloserInStages() {
+        func at(_ z: Double) -> StepAdvice {
+            Advisor.next(preset: .detail, pose: look(from: Vec3(0, 1, z), at: Vec3(0, 1, 0)), shots: [look(from: Vec3(0, 1, 1), at: Vec3(0, 1, 0))],
+                         depth: DepthSummary(median: z, near: z, far: z), sensor: main)
+        }
+        #expect(at(0.6).shouldShoot && at(0.5).shouldShoot && at(0.3).hint.level == .problem)
+    }
+
+    @Test func seriesKeepsItsLens() {
+        let far = DepthSummary(median: 5, near: 2, far: 6)
+        #expect(Advisor.framing(preset: .room, depth: far, current: .ultraWide).lens == .ultraWide)
+        #expect(Advisor.framing(preset: .room, depth: depth, current: .wide).lens == .wide)
+    }
+
+    @Test func teleNeedsStillness() {
+        let l = ExposureLimits(minISO: 15, maxISO: 7680, minTime: 1 / 60000, maxTime: 1 / 50)
+        #expect(ExposurePlanner.plan(product: 0.1, aperture: 2.8, light: .lamps, wanted: Lens.tele.daylightShutter, isoTarget: 400, limits: l).notes.contains(.holdStill))
+        #expect(!ExposurePlanner.plan(product: 0.1, aperture: 2.2, light: .lamps, wanted: Lens.ultraWide.daylightShutter, isoTarget: 400, limits: l).notes.contains(.holdStill))
     }
 
     @Test func framing() {

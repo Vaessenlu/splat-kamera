@@ -25,7 +25,7 @@ struct MeterView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let p = model.meterProgress {
-                Text("Langsam über das ganze Motiv schwenken").font(.headline)
+                Text(model.meteringGrey ? "Graukarte ruhig in der Bildmitte halten" : "Langsam über das ganze Motiv schwenken").font(.headline)
                 ProgressView(value: p)
             } else if let r = model.lock, model.applied != nil {
                 Label("Alles fest eingestellt", systemImage: "lock.fill").font(.headline).foregroundStyle(Theme.accent)

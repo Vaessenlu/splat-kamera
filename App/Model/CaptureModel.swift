@@ -35,16 +35,24 @@ import SwiftUI
     private(set) var resumeIsSlow = false
     private(set) var resumeImage: URL?
     private(set) var applied: AppliedExposure?
+    private(set) var meteringGrey = false
+    /// Warnung, wenn das Motiv länger außerhalb des festen Schärfebereichs liegt.
+    private(set) var focusWarning = false
 
     /// Mehrere RAW-Fotos an einer Stelle, ohne nach jedem Foto zu ARKit zurückzukehren.
     var series = false
     /// Rundgang löst von selbst aus, sobald Abstand und Ruhe stimmen.
     var autoShoot = false
     var showCoverage = true { didSet { if !showCoverage { markers.showCoverage(nil) } } }
-    var showImages = false { didSet { markers.showImages = showImages; redrawMarkers() } }
+    var showImages = false { didSet { redrawMarkers() } }
 
     let folder: URL
     let arView: ARView
+    #if targetEnvironment(simulator)
+    @ObservationIgnored private let arSession = ARSession() // ARView hat im Simulator keine Sitzung
+    #else
+    private var arSession: ARSession { arView.session }
+    #endif
     let raw = RawCamera()
     @ObservationIgnored private let motion = MotionTracker()
     @ObservationIgnored private let markers: SceneMarkers
@@ -69,18 +77,28 @@ import SwiftUI
     @ObservationIgnored private var unanchored: [PhotoRecord] = []
     @ObservationIgnored private var stationShots = 0
     @ObservationIgnored private var closed = false
+    @ObservationIgnored private var coverageReady = false
+    @ObservationIgnored private var covered: [UUID: (Vec3, Set<SurfaceCoverage.Key>)] = [:]
+    @ObservationIgnored private var lastDepthTime: TimeInterval = 0
+    @ObservationIgnored private var framingCandidate: (FramingAdvice, TimeInterval)?
+    @ObservationIgnored private var focusSince: TimeInterval?
+    @ObservationIgnored private var redraw: Task<Void, Never>?
 
     init(_ project: Project) {
         folder = project.folder
         session = project.session
         framing = Advisor.framing(preset: project.session.preset, depth: nil)
+        #if targetEnvironment(simulator)
+        arView = ARView(frame: .zero)
+        #else
         arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
-        markers = SceneMarkers(arView)
         arView.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableHDR, .disableGroundingShadows, .disablePersonOcclusion]
+        #endif
+        markers = SceneMarkers(arView)
         bridge = ARBridge(onFrame: { [weak self] in self?.handle($0) },
                           onAnchors: { [weak self] in self?.handleAnchors($0) },
                           onFailure: { [weak self] in self?.phase = .failed($0) })
-        arView.session.delegate = bridge
+        arSession.delegate = bridge
     }
 
     /// Nur für Bildschirmfotos im Simulator.
@@ -89,7 +107,7 @@ import SwiftUI
         tracking = .normal
         pose = Pose(position: Vec3(1.6, 1.4, -1.3), rotation: session.photos[27].pose.rotation)
         depth = DepthSummary(median: 2, near: 1.4, far: 4)
-        framing = Advisor.framing(preset: session.preset, depth: depth)
+        framing = Advisor.framing(preset: session.preset, depth: depth, current: .wide)
         advice = Advisor.next(preset: session.preset, pose: pose, shots: session.photos.map(\.pose), depth: depth, sensor: sensor)
     }
 
@@ -107,7 +125,7 @@ import SwiftUI
     private var sensor: Intrinsics {
         if session.mode == .walk, let s = lastInfo?.sensor { return s.scaled(toWidth: 4032, height: 3024) }
         let big = RawCapability.format(lens).is48
-        return Intrinsics(width: big ? 8064 : 4032, height: big ? 6048 : 3024, focal35mm: lens.nominalFocal35)
+        return LensFOV.intrinsics(lens, width: big ? 8064 : 4032, height: big ? 6048 : 3024)
     }
 
     // MARK: Ablauf
@@ -115,8 +133,11 @@ import SwiftUI
     func open() async {
         guard await RawCamera.requestAccess() else { phase = .failed(CameraError.noPermission.localizedDescription); return }
         guard ARWorldTrackingConfiguration.isSupported else { phase = .failed("ARKit wird auf diesem Gerät nicht unterstützt."); return }
+        let stored = await DiskWriter.shared.loadCoverage(in: folder)
+        guard !closed else { return }
         motion.start()
-        if let c = await DiskWriter.shared.loadCoverage(in: folder), !session.activePhotos.isEmpty { coverage = c }
+        if let stored, !session.activePhotos.isEmpty { coverage = stored }
+        coverageReady = true
         redrawMarkers()
         if session.lock(lens) == nil { await beginMetering() } else { startAR() }
     }
@@ -125,17 +146,40 @@ import SwiftUI
     func close() async {
         guard !closed else { return }
         closed = true
-        work?.cancel()
-        if phase == .live, !session.activePhotos.isEmpty, let map = try? await arView.session.currentWorldMap() {
-            if let d = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true) {
-                try? await DiskWriter.shared.write(d, to: folder.appending(path: Project.mapFile))
-            }
-        }
-        arView.session.pause()
+        redraw?.cancel()
+        work?.cancel()      // beendet nur Warteschleifen
+        await work?.value   // ein laufendes Foto wird noch fertig gespeichert
+        await persist()
+        arSession.pause()
         await raw.stop()
         motion.stop()
-        try? await DiskWriter.shared.save(coverage, in: folder)
+    }
+
+    /// Karte, Abdeckung und Fotoliste sichern. Ohne Karte ließe sich das Projekt später nicht im selben Raum fortsetzen.
+    private func persist() async {
+        let part = session.segment
+        var map = stationMap // gesetzt, solange ARKit für ein RAW-Foto pausiert
+        if phase == .live, lastInfo?.tracking == .normal { map = (try? await arSession.currentWorldMap()) ?? map }
+        if let map, part == session.segment, !session.activePhotos.isEmpty { try? await DiskWriter.shared.save(map, in: folder) }
+        if coverageReady { try? await DiskWriter.shared.save(coverage, in: folder) }
         await save()
+    }
+
+    /// App geht in den Hintergrund: iOS kann sie dort jederzeit beenden.
+    func resignActive() {
+        guard !closed else { return }
+        let app = UIApplication.shared
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            guard id != .invalid else { return }
+            app.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = app.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        Task {
+            await persist()
+            end()
+        }
     }
 
     private func save() async {
@@ -161,6 +205,7 @@ import SwiftUI
             catch is CancellationError {}
             catch { say(error.localizedDescription, .problem) }
             busy = false
+            if phase == .live, session.mode == .walk, !session.photos.isEmpty, session.photos.count % 10 == 0 { await persist() }
         }
     }
 
@@ -178,8 +223,29 @@ import SwiftUI
         } else if !session.activePhotos.isEmpty {
             newSegment()
         } else {
-            arView.session.run(ARBridge.configuration(), options: [.resetTracking, .removeExistingAnchors])
+            session.ring = nil
+            coverage = SurfaceCoverage()
+            markers.clear()
+            runFresh()
         }
+    }
+
+    private func runFresh() {
+        phase = .starting
+        resumeStart = ProcessInfo.processInfo.systemUptime
+        stableFrames = 0
+        lastGrid = nil
+        arSession.run(ARBridge.configuration(), options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    /// ARKit kennt seine Position nicht mehr, z. B. nach einem Anruf: Hinweis und Ausweg anbieten.
+    private func lostPosition(_ time: TimeInterval) {
+        phase = .resuming
+        resumeIsSlow = false
+        resumeExpected = nil
+        resumeImage = session.activePhotos.last.map { folder.appending(path: $0.thumbnail) }
+        stableFrames = 0
+        resumeStart = time
     }
 
     private func relocalize() {
@@ -191,9 +257,9 @@ import SwiftUI
         let c = ARBridge.configuration()
         if let map = stationMap {
             c.initialWorldMap = map
-            arView.session.run(c, options: [.resetTracking, .removeExistingAnchors])
+            arSession.run(c, options: [.resetTracking, .removeExistingAnchors])
         } else {
-            arView.session.run(c, options: [])
+            arSession.run(c, options: [])
         }
     }
 
@@ -205,12 +271,15 @@ import SwiftUI
         unanchored = []
         stationMap = nil
         resumeExpected = nil
+        covered = [:]
+        redraw?.cancel()
         markers.clear()
-        phase = .starting
-        try? FileManager.default.removeItem(at: folder.appending(path: Project.mapFile))
-        arView.session.run(ARBridge.configuration(), options: [.resetTracking, .removeExistingAnchors])
+        runFresh()
         say("Neuer Abschnitt: Frühere Fotos bleiben erhalten, werden hier aber nicht mehr angezeigt.", .warning)
-        Task { await save() }
+        Task {
+            await DiskWriter.shared.removeMap(in: folder)
+            await save()
+        }
     }
 
     private func handle(_ i: FrameInfo) {
@@ -222,21 +291,31 @@ import SwiftUI
         if let g = i.depth {
             lastGrid = g
             lastGridPose = i.pose
+            if let s = g.summary {
+                depth = s
+                lastDepthTime = i.time
+            }
         }
+        if i.time - lastDepthTime > 1, phase == .live { depth = nil } // Himmel, Glas oder zu weit weg
 
         switch phase {
         case .starting:
-            if i.tracking == .normal { becomeLive() }
+            guard i.time > resumeStart else { break } // Bilder von vor dem Neustart
+            if i.tracking == .relocalizing { lostPosition(i.time); break }
+            if i.tracking == .normal { stableFrames += 1 } else { stableFrames = 0 }
+            if stableFrames >= 10 { becomeLive() }
         case .resuming:
             guard i.time > resumeStart else { break }
             if i.tracking == .normal { stableFrames += 1 } else { stableFrames = 0 }
             if stableFrames >= 10 {
-                if let e = resumeExpected, (e.position - i.pose.position).scanLength > 1.5 {
+                // Wer inzwischen weitergegangen ist, darf entsprechend weiter weg sein.
+                if let e = resumeExpected, (e.position - i.pose.position).scanLength > 1.5 + 1.5 * (i.time - resumeStart) {
                     resumeIsSlow = true // Position unplausibel: Nutzer entscheiden lassen
                 } else { becomeLive() }
             } else if i.time - resumeStart > 7 { resumeIsSlow = true }
         case .live:
-            if let g = i.depth, i.tracking == .normal { coverage.addSeen(g.samples(pose: i.pose)) }
+            if i.tracking == .relocalizing, !busy { lostPosition(i.time) }
+            else if let g = i.depth, i.tracking == .normal { coverage.addSeen(g.samples(pose: i.pose)) }
         default: break
         }
 
@@ -260,11 +339,12 @@ import SwiftUI
         pose = i.pose
         tracking = i.tracking
         if let t = i.pose.uprightClockwiseTurns { turns = t }
-        if let s = i.depth?.summary { depth = s }
-        framing = Advisor.framing(preset: session.preset, depth: depth)
         guard phase == .live else { return }
+        updateFraming(i.time)
         markers.updateVisibility(camera: i.pose.position)
-        if case .limited(let text) = i.tracking {
+        if i.tracking == .unavailable || i.tracking == .relocalizing {
+            advice = StepAdvice(hint: Hint("Position wird gesucht", .warning), step: advice.step, progress: 0, shouldShoot: false)
+        } else if case .limited(let text) = i.tracking {
             advice = StepAdvice(hint: Hint(text, .warning), step: advice.step, progress: 0, shouldShoot: false)
         } else {
             advice = Advisor.next(preset: session.preset, pose: i.pose, shots: session.activePhotos.map(\.pose), depth: depth, sensor: sensor)
@@ -279,10 +359,25 @@ import SwiftUI
                 meshBusy = false
             }
         }
-        if autoShoot, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, i.time - lastShot > 0.7, let l = lock,
-           blurNow(time: l.time) <= Blur.allowed(for: sensor) {
-            shutter()
+        if autoShoot, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
+            if blurNow(time: l.time) > Blur.allowed(for: sensor) { advice.hint = Hint("Kurz stehen bleiben", .good) }
+            else if i.time - lastShot > 0.7 { shutter() }
         }
+    }
+
+    /// Empfehlungen erst wechseln, wenn sie 1,5 Sekunden stabil sind. Sonst springen sie beim Schwenken hin und her.
+    private func updateFraming(_ time: TimeInterval) {
+        let f = Advisor.framing(preset: session.preset, depth: depth, longFOV: LensFOV.all, current: session.activePhotos.last?.lens)
+        if f == framing { framingCandidate = nil }
+        else if framingCandidate?.0 != f { framingCandidate = (f, time) }
+        else if let c = framingCandidate, time - c.1 > 1.5 {
+            framing = f
+            framingCandidate = nil
+        }
+        let miss = lock.map(focusMiss) ?? false
+        if miss == focusWarning { focusSince = nil }
+        else if let s = focusSince { if time - s > 1.5 { focusWarning = miss; focusSince = nil } }
+        else { focusSince = time }
     }
 
     /// ARKit verfeinert seine Karte laufend; die Fotopositionen wandern mit.
@@ -295,11 +390,12 @@ import SwiftUI
     }
 
     private func addAnchor(_ p: PhotoRecord) {
-        arView.session.add(anchor: ARAnchor(name: ARBridge.anchorPrefix + p.id.uuidString, transform: p.pose.matrix))
+        arSession.add(anchor: ARAnchor(name: ARBridge.anchorPrefix + p.id.uuidString, transform: p.pose.matrix))
     }
 
     private func lockAR() async {
-        guard let r = session.lock(.wide), let d = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }
+        guard phase == .live, let r = session.lock(.wide), let d = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }
+        applied = nil // schlägt es fehl, versucht es das nächste Foto noch einmal
         do {
             let a = try await CameraLock.apply(r, to: d, plainFallback: true)
             if phase == .live { applied = a }
@@ -309,21 +405,39 @@ import SwiftUI
     }
 
     private func redrawMarkers() {
+        redraw?.cancel()
         markers.clear()
-        for p in session.activePhotos { markers.show(p, thumbnail: folder.appending(path: p.thumbnail)) }
+        markers.showImages = false
+        for p in session.activePhotos { markers.show(p, thumbnail: nil) }
+        markers.showImages = showImages
         if let c = session.ring?.centre { markers.setCentre(c) }
+        guard showImages else { return }
+        // Bilder nach und nach laden, sonst steht die App bei vielen Fotos still.
+        let ids = session.activePhotos.reversed().map(\.id)
+        redraw = Task {
+            for id in ids {
+                if Task.isCancelled { return }
+                if let p = session.activePhotos.first(where: { $0.id == id }) { markers.show(p, thumbnail: folder.appending(path: p.thumbnail)) }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+        }
     }
 
     // MARK: Einmessen
 
     func beginMetering() async {
-        arView.session.pause()
+        let arWasRunning = phase == .live
+        if arWasRunning { stationMap = lastInfo?.mapReady == true ? try? await arSession.currentWorldMap() : nil }
+        guard !closed else { return }
+        arSession.pause()
         phase = .metering
         meterNotes = []
         applied = nil
         do {
+            if arWasRunning { try await Task.sleep(for: .milliseconds(150)) }
             try await raw.start(lens)
             try await raw.startMetering()
+        } catch is CancellationError {
         } catch { phase = .failed(error.localizedDescription) }
     }
 
@@ -333,6 +447,7 @@ import SwiftUI
     func measure(light: LightKind, greyCard: Bool) {
         run { [self] in
             session.light = light
+            meteringGrey = greyCard
             var meter = ExposureMeter()
             var kelvin: [Double] = [], tint: [Double] = []
             let ticks = greyCard ? 15 : 50
@@ -345,10 +460,10 @@ import SwiftUI
                 tint.append(s.tint)
             }
             meterProgress = nil
-            guard kelvin.count >= 3 else { throw CameraError.notSettled }
+            guard kelvin.count >= 3, let measured = meter.chosen else { throw CameraError.notSettled }
             let k = kelvin.sorted()[kelvin.count / 2], t = tint.sorted()[tint.count / 2]
             // Die Graukarte liefert nur die Farbe; die Helligkeit bleibt, wenn sie schon gemessen ist.
-            let product = greyCard ? (session.sceneExposure ?? meter.chosen!) : meter.chosen!
+            let product = greyCard ? (session.sceneExposure ?? measured) : measured
             let spread = greyCard ? (session.contrastEV ?? 0) : meter.spreadEV
             session.sceneExposure = product
             session.contrastEV = spread
@@ -371,7 +486,9 @@ import SwiftUI
         run { [self] in
             await raw.stop()
             try await Task.sleep(for: .milliseconds(150))
-            if lastInfo != nil { // ARKit lief schon: an derselben Stelle weitermachen
+            guard !closed else { return }
+            if lastInfo != nil, !session.activePhotos.isEmpty { // ARKit lief schon: an derselben Stelle weitermachen
+                resumeExpected = nil
                 relocalize()
             } else { startAR() }
         }
@@ -390,6 +507,7 @@ import SwiftUI
         guard phase == .live, !busy else { return }
         session.lens = l
         setMode(.raw)
+        if let r = session.lock(l), r.time > l.daylightShutter * 6 { say("\(l.title) bei diesem Licht: abstützen oder Stativ benutzen", .warning) }
     }
 
     /// Beim nächsten Foto neu scharfstellen.
@@ -405,15 +523,31 @@ import SwiftUI
 
     func setCentre() {
         guard phase == .live, let z = depth?.median else { say("Kein Abstand messbar – näher herangehen", .warning); return }
-        let c = pose.toWorld(Vec3(0, 0, -z))
-        var ring = RingCoverage(centre: c)
-        for p in session.activePhotos { ring.add(p.pose) }
-        session.ring = ring
+        // Der LiDAR trifft die Oberfläche, die Mitte liegt dahinter.
+        let c = pose.toWorld(Vec3(0, 0, -(z + session.preset.centreOffset(distance: z))))
+        session.ring = ring(around: c)
         markers.setCentre(c)
         say("Mitte gesetzt", .good)
     }
 
+    private func ring(around c: Vec3) -> RingCoverage {
+        var ring = RingCoverage(centre: c, limits: session.preset.ringLimits)
+        for p in session.activePhotos { ring.add(p.pose) }
+        return ring
+    }
+
     // MARK: Auslösen
+
+    /// Nächste Nummer, deren Dateien es noch nicht gibt. Schützt Fotos auch nach einem Absturz vor dem Überschreiben.
+    private func freeNumber(_ file: (String) -> String) -> (Int, String) {
+        while true {
+            let name = String(format: "%04d", session.nextNumber)
+            if ![file(name), "vorschau/\(name).jpg"].contains(where: { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }) {
+                return (session.nextNumber, name)
+            }
+            session.nextNumber += 1
+        }
+    }
 
     func shutter() {
         switch phase {
@@ -453,12 +587,17 @@ import SwiftUI
             session.setLock(r, for: .wide)
             applied = try await CameraLock.apply(r, to: d, plainFallback: true)
         }
+        if applied == nil { applied = try await CameraLock.apply(r, to: d, plainFallback: true) }
+        let target = applied
         let blur = try await waitUntilStill(time: r.time, limit: .seconds(1.5))
-        guard let settings = arView.session.configuration?.videoFormat.defaultPhotoSettings else { throw CameraError.setup }
+        guard let settings = arSession.configuration?.videoFormat.defaultPhotoSettings else { throw CameraError.setup }
         settings.photoQualityPrioritization = .speed // alles andere darf die feste Belichtung überschreiben
-        let frame = try await arView.session.captureHighResolutionFrame(using: settings)
+        let before = (grid: lastGrid, pose: lastGridPose) // Rückfall, falls das Foto keine Tiefe mitbringt
+        let frame = try await arSession.captureHighResolutionFrame(using: settings)
         // Maßgeblich ist die Pose des gelieferten Bildes, nicht die beim Tippen.
         let shotPose = Pose(frame.camera.transform)
+        let own = ARBridge.depthGrid(frame, stride: 8)
+        let shotDepth = (own ?? before.grid)?.summary ?? depth
         let t = shotPose.uprightClockwiseTurns ?? turns
         let k = Intrinsics(frame.camera).scaled(toWidth: CVPixelBufferGetWidth(frame.capturedImage), height: CVPixelBufferGetHeight(frame.capturedImage))
         let exif = frame.exifData
@@ -469,10 +608,9 @@ import SwiftUI
         let limited = frame.camera.trackingState != .normal
 
         let group = PhotoRecord.groupName(mode: .walk, format: nil, lens: .wide, orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation)
-        let number = session.nextNumber
-        let name = String(format: "%04d", number)
+        let (number, name) = freeNumber { "bilder/\(group)/\($0).jpg" }
         var flags: Set<PhotoFlag> = []
-        if let time, let iso, let a = applied {
+        if let time, let iso, let a = target {
             let shot = Shot(data: Data(), thumbnail: nil, width: k.width, height: k.height, time: time, iso: iso, aperture: aperture, baselineExposure: nil)
             if let dev = shot.deviation(from: a), dev > 0.15 { flags.insert(.exposureDiffers) }
         }
@@ -484,11 +622,11 @@ import SwiftUI
         let record = PhotoRecord(number: number, file: "bilder/\(group)/\(name).jpg", thumbnail: "vorschau/\(name).jpg", date: Date(), mode: .walk,
                                  rawFormat: nil, lens: .wide, group: group, pose: shotPose, poseIsExact: !limited, positionSigma: limited ? 0.2 : 0.03,
                                  segment: session.segment, intrinsics: k, clockwiseTurns: t, pixelsUpright: true, lock: r,
-                                 time: time, iso: iso, aperture: aperture, depth: depth, blurPixels: blur, flags: flags)
+                                 time: time, iso: iso, aperture: aperture, depth: shotDepth, blurPixels: blur, flags: flags)
         let url = folder.appending(path: record.file)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let thumb = try await ImageFiles.writeUprightJPEG(PixelBox(buffer: frame.capturedImage), turns: t, exif: exifData, to: url)
-        await commit(record, thumbnail: thumb, grid: lastGrid, gridPose: lastGridPose)
+        await commit(record, thumbnail: thumb, grid: own ?? before.grid, gridPose: own == nil ? before.pose : shotPose)
         addAnchor(record)
     }
 
@@ -496,9 +634,6 @@ import SwiftUI
         guard let f = r.focusDistance, let z = depth?.median else { return false }
         return !ApertureChoice.sharpRange(focus: f, aperture: r.aperture, lens: lens, circle: session.mode == .walk ? 4 : 3).contains(z)
     }
-
-    /// Warnung, wenn das Motiv außerhalb des festen Schärfebereichs liegt.
-    var focusWarning: Bool { lock.map(focusMiss) ?? false }
 
     private func shootRaw() async throws {
         if phase == .live { try await enterStation() }
@@ -518,11 +653,11 @@ import SwiftUI
         phase = .handover
         stationShots = 0
         // Erst die Karte sichern, dann anhalten: So findet ARKit danach schnell zurück.
-        stationMap = lastInfo?.mapReady == true ? try? await arView.session.currentWorldMap() : nil
+        stationMap = lastInfo?.mapReady == true ? try? await arSession.currentWorldMap() : nil
         let start = lastInfo?.pose ?? pose
         motion.beginBridge(at: start)
         resumeExpected = start
-        arView.session.pause()
+        arSession.pause()
         do {
             try await Task.sleep(for: .milliseconds(150)) // ARKit braucht einen Moment, bis die Kamera frei ist
             try await raw.start(lens)
@@ -537,6 +672,10 @@ import SwiftUI
             applied = a
             try await raw.prepare(RawCapability.format(lens))
             phase = .station
+            if let map = stationMap, session.photos.count % 5 == 0 {
+                let folder = folder
+                Task { try? await DiskWriter.shared.save(map, in: folder) }
+            }
         } catch {
             leaveStation()
             throw error
@@ -555,8 +694,7 @@ import SwiftUI
 
         let group = PhotoRecord.groupName(mode: .raw, format: shot.is48 ? format : .bayer12, lens: lens,
                                           orientation: t % 2 == 0 ? .landscape : .portrait, generation: r.generation)
-        let number = session.nextNumber
-        let name = String(format: "%04d", number)
+        let (number, name) = freeNumber { "raw/\(group)/\($0).dng" }
         var flags: Set<PhotoFlag> = []
         if let dev = shot.deviation(from: a), dev > 0.1 { flags.insert(.exposureDiffers) }
         if format.is48 && !shot.is48 { flags.insert(.smallerThanWanted) }
@@ -598,7 +736,9 @@ import SwiftUI
         session.photos.append(p)
         session.nextNumber += 1
         session.ring?.add(p.pose)
-        if let grid, !p.flags.contains(.blurRisk) { coverage.addPhoto(from: gridPose.position, samples: grid.samples(pose: gridPose)) }
+        if let grid, !p.flags.contains(.blurRisk) {
+            covered[p.id] = (p.pose.position, coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose))
+        }
         markers.show(p, thumbnail: folder.appending(path: p.thumbnail))
         lastShot = ProcessInfo.processInfo.systemUptime
         lastMesh = 0
@@ -613,10 +753,10 @@ import SwiftUI
         guard let p = session.activePhotos.last, !busy, phase == .live else { return }
         session.photos.removeAll { $0.id == p.id }
         markers.remove(p.id)
-        if let c = session.ring?.centre {
-            var ring = RingCoverage(centre: c)
-            for q in session.activePhotos { ring.add(q.pose) }
-            session.ring = ring
+        if let c = session.ring?.centre { session.ring = ring(around: c) }
+        if let (camera, keys) = covered.removeValue(forKey: p.id) {
+            coverage.removePhoto(from: camera, keys: keys)
+            lastMesh = 0
         }
         for path in [p.file, p.thumbnail] { try? FileManager.default.removeItem(at: folder.appending(path: path)) }
         say("Foto \(p.number) gelöscht", .info)

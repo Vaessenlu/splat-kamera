@@ -1,8 +1,16 @@
 @preconcurrency import AVFoundation
 import ScanCore
+import Synchronization
+
+/// Zählt Rückmeldungen der Kamera, die von einer anderen Warteschlange kommen.
+final class HitCounter: Sendable {
+    private let n = Mutex(0)
+    func hit() { n.withLock { $0 += 1 } }
+    var count: Int { n.withLock { $0 } }
+}
 
 enum CameraError: LocalizedError {
-    case noPermission, noDevice(Lens), setup, noRaw, unsupportedCombination, notSettled, noData, busy
+    case noPermission, noDevice(Lens), setup, noRaw, unsupportedCombination, notSettled, noFocus, noData, busy
     case rejected(String)
 
     var errorDescription: String? {
@@ -13,6 +21,7 @@ enum CameraError: LocalizedError {
         case .noRaw: "Dieses Objektiv liefert hier kein RAW."
         case .unsupportedCombination: "Die Kamera nimmt diese Kombination aus Blende, Zeit und ISO nicht an."
         case .notSettled: "Die Kamera hat die festen Werte nicht übernommen. Bitte noch einmal versuchen."
+        case .noFocus: "Kein Schärfepunkt gefunden. Auf eine Stelle mit klarer Struktur zielen und noch einmal auslösen."
         case .noData: "Die Kamera hat kein Bild geliefert."
         case .busy: "Die Kamera ist noch beschäftigt."
         case .rejected(let s): "Aufnahme abgelehnt: \(s)"
@@ -33,6 +42,27 @@ extension Lens {
     var device: AVCaptureDevice? { AVCaptureDevice.default(deviceType, for: .video, position: .back) }
 
     static var available: [Lens] { allCases.filter { $0.device != nil } }
+}
+
+/// Bildwinkel der Objektive, wie iOS sie für die Fotoeinstellung meldet. Bis zur ersten Messung gilt der Nennwert.
+enum LensFOV {
+    private static func key(_ l: Lens) -> String { "bildwinkel.\(DeviceInfo.model).\(l.rawValue)" }
+
+    static func store(_ d: AVCaptureDevice) {
+        guard let l = Lens.allCases.first(where: { $0.deviceType == d.deviceType }) else { return }
+        UserDefaults.standard.set(Double(d.activeFormat.geometricDistortionCorrectedVideoFieldOfView), forKey: key(l))
+    }
+
+    static func intrinsics(_ l: Lens, width: Int, height: Int) -> Intrinsics {
+        let deg = UserDefaults.standard.double(forKey: key(l))
+        guard deg > 1 else { return Intrinsics(width: width, height: height, focal35mm: l.nominalFocal35) }
+        let f = Double(width) / 2 / tan(deg * .pi / 360)
+        return Intrinsics(width: width, height: height, fx: f, fy: f, cx: Double(width) / 2, cy: Double(height) / 2)
+    }
+
+    static var all: [Lens: Double] {
+        Dictionary(uniqueKeysWithValues: Lens.allCases.map { ($0, intrinsics($0, width: 4032, height: 3024).fovWidth) })
+    }
 }
 
 /// Werte, die nach dem Festsetzen wirklich gelten. Jedes Foto wird damit verglichen.
@@ -58,44 +88,59 @@ enum CameraLock {
     static func apply(_ r: LockRecord, to d: AVCaptureDevice, plainFallback: Bool = false) async throws -> AppliedExposure {
         let f = d.activeFormat
         let wanted = CMTime(seconds: r.time, preferredTimescale: 1_000_000_000)
-        let time = CMTimeMinimum(CMTimeMaximum(wanted, f.minExposureDuration), f.maxExposureDuration)
+        var time = CMTimeMinimum(CMTimeMaximum(wanted, f.minExposureDuration), f.maxExposureDuration)
         // Wird die Zeit begrenzt (ARKit mit 60 Bildern/s), gleicht die ISO aus.
-        let iso = min(max(Float(r.iso * r.time / time.seconds), f.minISO), f.maxISO)
+        var iso = min(max(Float(r.iso * r.time / time.seconds), f.minISO), f.maxISO)
         let variable = f.minLensAperture < f.maxLensAperture
         let aperture = variable ? min(max(Float(r.aperture), f.minLensAperture), f.maxLensAperture)
                                 : AVCaptureDevice.currentLensAperture
 
         var apertureFixed = variable
+        // Alle Setzbefehle wirken verzögert. Erst wenn jeder zurückgemeldet hat, gelten die Werte wirklich.
+        let done = HitCounter()
+        var expected = 1
         try d.lockForConfiguration()
         do {
             defer { d.unlockForConfiguration() }
             quietAutomatics(d)
             // Vorher fragen: Eine nicht unterstützte Kombination löst sonst einen Absturz aus.
             guard d.isExposureModeSupported(.custom) else { throw CameraError.unsupportedCombination }
-            if f.supportsExposureModeCustom(lensAperture: aperture, duration: time, iso: iso) {
-                d.setExposureModeCustom(lensAperture: aperture, duration: time, iso: iso, completionHandler: nil)
-            } else if plainFallback {
+            if variable, f.supportsExposureModeCustom(lensAperture: aperture, duration: time, iso: iso) {
+                d.setExposureModeCustom(lensAperture: aperture, duration: time, iso: iso, completionHandler: { _ in done.hit() })
+            } else if !variable || plainFallback {
+                // Blende nicht einstellbar: Zeit und ISO auf die vorhandene umrechnen, sonst wäre das Bild zu hell.
                 apertureFixed = false
-                d.setExposureModeCustom(duration: time, iso: iso, completionHandler: nil)
+                let now = Double(d.lensAperture)
+                if now > 0, r.aperture > 0 {
+                    let need = r.time * r.iso * (now * now) / (r.aperture * r.aperture)
+                    iso = min(max(Float(need / time.seconds), f.minISO), f.maxISO)
+                    if need / Double(iso) < time.seconds {
+                        time = CMTimeMaximum(CMTime(seconds: need / Double(iso), preferredTimescale: 1_000_000_000), f.minExposureDuration)
+                    }
+                }
+                guard f.supportsExposureModeCustom(lensAperture: AVCaptureDevice.currentLensAperture, duration: time, iso: iso)
+                else { throw CameraError.unsupportedCombination }
+                d.setExposureModeCustom(duration: time, iso: iso, completionHandler: { _ in done.hit() })
             } else { throw CameraError.unsupportedCombination }
 
             if d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
-                d.setWhiteBalanceModeLocked(with: clamp(gains: r, for: d), completionHandler: nil)
+                expected += 1
+                d.setWhiteBalanceModeLocked(with: clamp(gains: r, for: d), completionHandler: { _ in done.hit() })
             }
             if let p = r.lensPosition, d.isLockingFocusWithCustomLensPositionSupported {
-                d.setFocusModeLocked(lensPosition: min(max(Float(p), 0), 1), completionHandler: nil)
+                expected += 1
+                d.setFocusModeLocked(lensPosition: min(max(Float(p), 0), 1), completionHandler: { _ in done.hit() })
             } else if d.isFocusModeSupported(.continuousAutoFocus) {
                 d.focusMode = .continuousAutoFocus
             }
         }
 
         let start = ContinuousClock.now
-        while ContinuousClock.now - start < .seconds(2) {
+        while ContinuousClock.now - start < .seconds(3) {
             let apertureOK = !apertureFixed || abs(log2(Double(d.lensAperture) / Double(aperture))) < 0.05
-            if apertureOK, d.exposureMode == .custom,
+            if done.count >= expected, apertureOK, d.exposureMode == .custom,
                abs(log2(Double(d.iso) / Double(iso))) < 0.05,
-               abs(log2(d.exposureDuration.seconds / time.seconds)) < 0.1,
-               r.lensPosition == nil || !d.isAdjustingFocus {
+               abs(log2(d.exposureDuration.seconds / time.seconds)) < 0.1 {
                 return AppliedExposure(time: d.exposureDuration.seconds, iso: Double(d.iso), aperture: Double(d.lensAperture))
             }
             try await Task.sleep(for: .milliseconds(20))
@@ -116,10 +161,12 @@ enum CameraLock {
         if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
         d.focusMode = .autoFocus
         d.unlockForConfiguration()
-        try await Task.sleep(for: .milliseconds(150))
+        // Der Autofokus läuft verzögert an und schaltet danach selbst von .autoFocus auf .locked.
+        // Ohne die Mindestwartezeit würde eine zufällige Stellung für die ganze Serie eingefroren.
         let start = ContinuousClock.now
-        while d.isAdjustingFocus, ContinuousClock.now - start < .seconds(2) {
-            try await Task.sleep(for: .milliseconds(30))
+        while d.focusMode == .autoFocus || d.isAdjustingFocus || ContinuousClock.now - start < .milliseconds(400) {
+            guard ContinuousClock.now - start < .seconds(4) else { throw CameraError.noFocus }
+            try await Task.sleep(for: .milliseconds(20))
         }
         let p = d.lensPosition
         if d.isLockingFocusWithCustomLensPositionSupported {
@@ -156,7 +203,9 @@ enum CameraLock {
                                         spreadEV: spreadEV)
         let g = d.deviceWhiteBalanceGains(for: .init(temperature: Float(temperature), tint: Float(tint)))
         let m = Double(d.maxWhiteBalanceGain)
-        func c(_ v: Float) -> Double { min(max(Double(v), 1), m) }
+        // Nur das Verhältnis der Kanäle zählt: gemeinsam anheben, nicht einzeln abschneiden.
+        let low = Double(min(g.redGain, g.greenGain, g.blueGain))
+        func c(_ v: Float) -> Double { min(max(low > 0 ? Double(v) / low : Double(v), 1), m) }
         return (LockRecord(time: plan.time, iso: plan.iso, aperture: fNumber,
                            redGain: c(g.redGain), greenGain: c(g.greenGain), blueGain: c(g.blueGain),
                            temperature: temperature, tint: tint, generation: (previous?.generation ?? 0) + 1), plan.notes)

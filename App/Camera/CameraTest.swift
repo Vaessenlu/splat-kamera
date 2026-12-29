@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ScanCore
+import UIKit
 
 /// Prüft auf dem echten Gerät, welches RAW-Format die festen Belichtungswerte einhält.
 /// Apple dokumentiert das nur für 12 MP; App-Hersteller berichten, dass es ab dem iPhone 18 Pro auch mit 48 MP geht.
@@ -8,6 +9,7 @@ import ScanCore
     private(set) var running = false
     private(set) var progress = 0.0
     private(set) var lines: [String] = []
+    @ObservationIgnored private var work: Task<Void, Never>?
 
     private struct Row: Codable, Sendable {
         var lens, format: String
@@ -18,6 +20,7 @@ import ScanCore
         var seconds: Double?
         var passed = false
         var error: String?
+        var permanent = false // das Objektiv kann es grundsätzlich nicht
     }
 
     /// Beste Wahl zuerst.
@@ -30,11 +33,15 @@ import ScanCore
         running = true
         lines = []
         progress = 0
-        Task {
+        work = Task {
+            UIApplication.shared.isIdleTimerDisabled = true // Telefon steht unberührt auf dem Stativ
             await measure()
+            UIApplication.shared.isIdleTimerDisabled = false
             running = false
         }
     }
+
+    func cancel() { work?.cancel() }
 
     private func measure() async {
         guard await RawCamera.requestAccess() else { lines.append(CameraError.noPermission.localizedDescription); return }
@@ -44,9 +51,13 @@ import ScanCore
         for (i, lens) in lenses.enumerated() {
             do {
                 rows += try await test(lens, with: camera, from: Double(i) / Double(lenses.count), share: 1 / Double(lenses.count))
-            } catch { lines.append("\(lens.title): \(error.localizedDescription)") }
+            } catch {
+                if Task.isCancelled { break }
+                lines.append("\(lens.title): \(error.localizedDescription)")
+            }
         }
         await camera.stop()
+        guard !Task.isCancelled else { return }
         progress = 1
         await write(rows)
     }
@@ -61,6 +72,7 @@ import ScanCore
                                        temperature: m.temperature, tint: m.tint, previous: nil).0
         var rows: [Row] = []
         var chosen: RawFormat?
+        var unclear = false // technischer Fehler, keine Aussage über das Format
         for (n, format) in Self.order.enumerated() {
             progress = start + share * Double(n) / Double(Self.order.count)
             var ok = true
@@ -68,14 +80,23 @@ import ScanCore
                 var r = base
                 r.time = base.time * timeFactor
                 r.iso = max(base.iso * isoFactor, 60)
-                let row = await shot(lens, format, r, camera)
+                try Task.checkCancellation()
+                var row = await shot(lens, format, r, camera)
+                if row.error != nil, !row.permanent {
+                    try Task.checkCancellation()
+                    row = await shot(lens, format, r, camera)
+                    if row.error != nil, chosen == nil { unclear = true }
+                }
                 ok = ok && row.passed
                 rows.append(row)
             }
             lines.append("\(lens.title) \(format.title): \(ok ? "in Ordnung" : "nicht eingehalten")")
             if ok, chosen == nil { chosen = format }
         }
-        if let chosen {
+        try Task.checkCancellation()
+        if unclear {
+            lines.append("\(lens.title): nicht eindeutig, bitte Test wiederholen")
+        } else if let chosen {
             RawCapability.store(chosen, for: lens)
             lines.append("\(lens.title) → \(chosen.title)")
         } else { lines.append("\(lens.title): kein Format hielt die Werte ein") }
@@ -95,7 +116,13 @@ import ScanCore
             row.baselineExposure = s.baselineExposure
             row.megabytes = Double(s.data.count) / 1e6
             row.passed = (s.deviation(from: a) ?? 9) < 0.1 && (!format.is48 || s.is48)
-        } catch { row.error = error.localizedDescription }
+        } catch {
+            row.error = error.localizedDescription
+            switch error as? CameraError {
+            case .noRaw, .unsupportedCombination, .rejected: row.permanent = true
+            default: break
+            }
+        }
         return row
     }
 
