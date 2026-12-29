@@ -1,0 +1,57 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "doku/**", "werkzeuge/**"]
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  # Rechenteil: läuft unter Linux und verbraucht keine teuren macOS-Minuten.
+  core-tests:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test --package-path Packages/ScanCore
+
+  ipa:
+    needs: core-tests
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Unsigniert bauen
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project SplatKamera.xcodeproj -scheme SplatKamera \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO | tee xcodebuild.log | xcbeautify --quieter
+      - name: Fehler zusammenfassen
+        if: failure()
+        run: grep -E "(error|warning):" xcodebuild.log | sort -u | head -150 || true
+      - name: IPA packen
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/SplatKamera.app Payload/
+          zip -qry "SplatKamera-${{ github.run_number }}.ipa" Payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ipa
+          path: "*.ipa"
+          retention-days: 14

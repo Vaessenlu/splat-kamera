@@ -1,0 +1,333 @@
+import AVKit
+import ScanCore
+import SwiftUI
+
+struct CaptureView: View {
+    @State private var model: CaptureModel
+    @Environment(ProjectStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var closing = false
+
+    init(project: Project) { _model = State(initialValue: CaptureModel(project)) }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            ARContainer(view: model.arView).ignoresSafeArea().opacity(showsAR ? 1 : 0)
+            if !showsAR { RawPreview(camera: model.raw).ignoresSafeArea() }
+            if model.phase == .metering {
+                MeterView(model: model, close: close)
+            } else {
+                CaptureHUD(model: model, close: close)
+            }
+            if closing { ProgressView("Wird gesichert …").padding(24).background(.regularMaterial, in: .rect(cornerRadius: 16)) }
+        }
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .onCameraCaptureEvent(isEnabled: ready, defaultSoundDisabled: true) { e in
+            if e.phase == .ended { model.shutter() } // Lautstärke-Tasten, Kamerasteuerung, Fernauslöser
+        }
+        .task {
+            UIApplication.shared.isIdleTimerDisabled = true
+            await model.open()
+        }
+        .onChange(of: scenePhase) { _, p in if p == .active { model.becameActive() } }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+
+    private var ready: Bool { model.phase == .live || model.phase == .station }
+
+    private var showsAR: Bool {
+        switch model.phase {
+        case .metering, .station: false
+        default: true
+        }
+    }
+
+    private func close() {
+        guard !closing else { return }
+        closing = true
+        Task {
+            await model.close()
+            store.update(model.project)
+            dismiss()
+        }
+    }
+}
+
+struct CaptureHUD: View {
+    var model: CaptureModel
+    var close: () -> Void
+    @State private var options = false
+
+    var body: some View {
+        GeometryReader { g in
+            let wide = g.size.width > g.size.height
+            ZStack {
+                VStack(spacing: 8) {
+                    topBar
+                    hintArea
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.trailing, wide ? 104 : 0)
+                .padding(.top, 8)
+
+                map.frame(width: 118, height: 118)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 14)
+                    .padding(.bottom, wide ? 14 : 168)
+
+                if model.session.preset.usesRing, model.phase == .live { crosshair }
+                if model.phase == .resuming { resumeCard }
+
+                if wide {
+                    HStack(spacing: 14) {
+                        Spacer()
+                        VStack { Spacer(); lenses }.padding(.bottom, 14)
+                        VStack(spacing: 20) { undo; shutter; more }
+                    }
+                    .padding(.trailing, 14)
+                } else {
+                    VStack(spacing: 14) {
+                        Spacer()
+                        lenses
+                        HStack { undo.frame(maxWidth: .infinity); shutter; more.frame(maxWidth: .infinity) }
+                    }
+                    .padding(.bottom, 14)
+                }
+                if case .failed(let text) = model.phase { failure(text) }
+            }
+        }
+        .sheet(isPresented: $options) { CaptureOptions(model: model).presentationDetents([.medium, .large]) }
+    }
+
+    // MARK: Oben
+
+    private var topBar: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Button("Schließen", systemImage: "xmark", action: close)
+                .labelStyle(.iconOnly).font(.headline).foregroundStyle(.white)
+                .frame(width: 44, height: 44).background(.black.opacity(0.55), in: .circle)
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 6) {
+                if let r = model.lock { exposure(r) }
+                fovPill
+            }
+        }
+    }
+
+    private func exposure(_ r: LockRecord) -> some View {
+        let broken = model.session.photos.last?.flags.contains(.exposureDiffers) == true
+        let kelvin = Int((r.temperature / 50).rounded() * 50)
+        return Pill(text: "\(Theme.shutter(r.time)) · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture)) · \(kelvin) K",
+                    symbol: broken ? "lock.open.fill" : "lock.fill", color: broken ? .orange : .white)
+            .accessibilityLabel("Feste Einstellungen: Zeit \(Theme.shutter(r.time)), ISO \(Int(r.iso.rounded())), Blende \(Theme.aperture(r.aperture)), \(kelvin) Kelvin")
+    }
+
+    /// Haltung und Objektiv im Vergleich zur Empfehlung.
+    private var fovPill: some View {
+        let f = model.framing
+        let holding: ImageOrientation = model.landscape ? .landscape : .portrait
+        let ok = (f.orientation == nil || f.orientation == holding) && f.lens == model.lens
+        return Pill(text: "\(model.lens.title) \(holding.tag) · \(Int(model.horizontalFOV.rounded()))° horizontal",
+                    symbol: ok ? "checkmark" : (model.landscape ? "rectangle" : "rectangle.portrait"), color: ok ? Theme.accent : .yellow)
+    }
+
+    // MARK: Hinweise
+
+    @ViewBuilder private var hintArea: some View {
+        if let t = model.toast { banner(t.text, t.level) }
+        switch model.phase {
+        case .live:
+            banner(model.advice.hint.text, model.advice.hint.level, progress: model.advice.progress)
+            if let t = framingHint { banner(t, .warning) }
+            if model.focusWarning { banner("Motiv außerhalb des festen Schärfebereichs – unter „Mehr“ neu scharfstellen", .warning) }
+        case .starting: banner("Umgebung wird erfasst – Telefon langsam bewegen", .info)
+        case .handover: banner("Ruhig halten – RAW-Kamera startet", .info)
+        case .station: banner(model.series ? "Serie: weitere Fotos auslösen, dann „Weiter“" : "Ruhig halten", .good)
+        default: EmptyView()
+        }
+    }
+
+    private var framingHint: String? {
+        let f = model.framing
+        if let o = f.orientation, (o == .landscape) != model.landscape { return "\(o == .landscape ? "Quer" : "Hochkant") halten – \(f.reason)" }
+        guard f.lens != model.lens else { return nil }
+        if model.session.mode == .walk { return "\(f.lens.title) wäre hier besser – geht nur mit RAW" }
+        return "\(f.lens.title) empfohlen – \(f.reason)"
+    }
+
+    private func banner(_ text: String, _ level: HintLevel, progress: Double? = nil) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: Theme.symbol(level))
+                Text(text).multilineTextAlignment(.leading)
+            }
+            .font(.subheadline.weight(.semibold))
+            if let progress { ProgressView(value: min(max(progress, 0), 1)).tint(Theme.color(level)) }
+        }
+        .foregroundStyle(Theme.color(level))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.black.opacity(0.6), in: .rect(cornerRadius: 14))
+        .frame(maxWidth: 420)
+    }
+
+    // MARK: Karte
+
+    private var map: some View {
+        Group {
+            if let ring = model.session.ring { RingView(ring: ring, current: model.pose) }
+            else { SceneMapView(photos: model.session.activePhotos, current: model.pose) }
+        }
+        .padding(8)
+        .background(.black.opacity(0.5), in: .rect(cornerRadius: 16))
+        .overlay(alignment: .topTrailing) {
+            Text("\(model.session.photos.count)").font(.caption.weight(.bold).monospacedDigit())
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(Theme.accent, in: .capsule).foregroundStyle(.black)
+                .offset(x: 6, y: -6)
+                .accessibilityLabel("\(model.session.photos.count) Fotos")
+        }
+    }
+
+    private var crosshair: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "plus").font(.title2.weight(.light)).foregroundStyle(.white.opacity(0.8)).accessibilityHidden(true)
+            if model.session.ring == nil {
+                Button("Mitte des Motivs setzen", systemImage: "scope") { model.setCentre() }
+                    .font(.subheadline.weight(.semibold)).buttonStyle(.borderedProminent).foregroundStyle(.black)
+            }
+        }
+    }
+
+    // MARK: Bedienung
+
+    private var lenses: some View {
+        HStack(spacing: 6) {
+            if model.phase == .station {
+                Button("Weiter", systemImage: "arrow.right") { model.leaveStation() }
+                    .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(model.busy)
+            } else {
+                chip("Rundgang", on: model.session.mode == .walk) { model.setMode(.walk) }
+                ForEach(Lens.available) { l in
+                    chip("RAW \(l.title)", on: model.session.mode == .raw && model.lens == l) { model.setRaw(l) }
+                }
+            }
+        }
+        .disabled(model.phase != .live && model.phase != .station)
+    }
+
+    private func chip(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                .padding(.horizontal, 10).frame(minHeight: 38)
+                .foregroundStyle(on ? .black : .white)
+                .background(on ? Theme.accent : .black.opacity(0.55), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var shutter: some View {
+        let ready = (model.phase == .live && model.tracking == .normal) || model.phase == .station
+        return Button { model.shutter() } label: {
+            ZStack {
+                Circle().stroke(.white, lineWidth: 4).frame(width: 76, height: 76)
+                Circle().fill(model.advice.shouldShoot && model.phase == .live ? Theme.accent : .white).frame(width: 62, height: 62)
+                if model.busy { ProgressView().tint(.black) }
+            }
+            .opacity(ready ? 1 : 0.4)
+        }
+        .buttonStyle(.plain)
+        .disabled(!ready || model.busy)
+        .accessibilityLabel("Auslösen")
+    }
+
+    private var undo: some View {
+        Button("Letztes Foto löschen", systemImage: "arrow.uturn.backward") { model.undoLast() }
+            .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
+            .frame(width: 50, height: 50).background(.black.opacity(0.55), in: .circle)
+            .disabled(model.session.activePhotos.isEmpty || model.busy || model.phase != .live)
+    }
+
+    private var more: some View {
+        Button("Mehr", systemImage: "slider.horizontal.3") { options = true }
+            .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
+            .frame(width: 50, height: 50).background(.black.opacity(0.55), in: .circle)
+    }
+
+    // MARK: Zustände
+
+    private var resumeCard: some View {
+        VStack(spacing: 12) {
+            if model.resumeIsSlow {
+                if let u = model.resumeImage { Thumb(url: u).frame(width: 150, height: 150).clipShape(.rect(cornerRadius: 12)) }
+                Text("Auf diese Stelle zielen").font(.headline)
+                Text("Dann findet das Telefon seine Position wieder.").font(.subheadline).foregroundStyle(.secondary)
+                Button("Neuen Abschnitt beginnen") { model.newSegment() }.buttonStyle(.bordered)
+            } else {
+                ProgressView()
+                Text("Position wird gesucht").font(.headline)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(18)
+        .background(.regularMaterial, in: .rect(cornerRadius: 18))
+        .frame(maxWidth: 300)
+    }
+
+    private func failure(_ text: String) -> some View {
+        ContentUnavailableView {
+            Label("Kamera nicht bereit", systemImage: "exclamationmark.triangle")
+        } description: { Text(text) } actions: { Button("Schließen", action: close).buttonStyle(.bordered) }
+            .background(.black.opacity(0.85))
+    }
+}
+
+struct CaptureOptions: View {
+    @Bindable var model: CaptureModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Auslösen") {
+                    if model.session.mode == .walk { Toggle("Automatisch auslösen beim Gehen", isOn: $model.autoShoot) }
+                    else { Toggle("Serie: mehrere RAW-Fotos je Stelle", isOn: $model.series) }
+                }
+                Section {
+                    Toggle("Abdeckung zeigen", isOn: $model.showCoverage)
+                    Toggle("Fotos an ihrer Position zeigen", isOn: $model.showImages)
+                } header: { Text("Anzeige im Raum") } footer: {
+                    Text("Rot: noch kein Foto. Gelb: zu wenige oder alle aus derselben Richtung. Grün: gut.")
+                }
+                Section {
+                    if let r = model.lock {
+                        LabeledContent("Belichtung", value: "\(Theme.shutter(r.time)) · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture))")
+                        LabeledContent("Weißabgleich", value: "\(Int(r.temperature.rounded())) K")
+                        LabeledContent("Fokus", value: focusText(r))
+                    }
+                    if model.session.mode == .raw { LabeledContent("Format", value: RawCapability.format(model.lens).title) }
+                    Button("Neu scharfstellen", systemImage: "scope") { model.refocus(); dismiss() }
+                    Button("Neu einmessen", systemImage: "sun.max") { model.remeter(); dismiss() }
+                } header: { Text("Feste Einstellungen") } footer: {
+                    Text("Neu einmessen nur, wenn sich das Licht geändert hat. Danach beginnt ein eigener Bilderordner, damit sich die Serien nicht mischen.")
+                }
+                .disabled(model.phase != .live || model.busy)
+                Section("Tipp für \(model.session.preset.title)") { Text(model.session.preset.guide).font(.callout) }
+            }
+            .navigationTitle("Mehr")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+        }
+    }
+
+    private func focusText(_ r: LockRecord) -> String {
+        guard r.lensPosition != nil else { return "beim nächsten Foto" }
+        guard let f = r.focusDistance else { return "fest" }
+        return "fest auf \(f.formatted(.number.precision(.fractionLength(1)))) m"
+    }
+}

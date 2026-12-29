@@ -1,0 +1,210 @@
+import Foundation
+
+/// Ein vermessener Oberflächenpunkt aus dem LiDAR-Tiefenbild.
+public struct SurfaceSample: Sendable, Hashable {
+    public var point: Vec3
+    public var normal: Vec3
+    public init(point: Vec3, normal: Vec3) { self.point = point; self.normal = normal }
+}
+
+/// Grob gerastertes Tiefenbild (zeilenweise, Meter; 0 oder NaN = kein Wert).
+public struct DepthGrid: Sendable {
+    public let columns: Int
+    public let rows: Int
+    public let depths: [Float]
+    public let intrinsics: Intrinsics // bezogen auf das Raster: width = columns, height = rows
+
+    public init(columns: Int, rows: Int, depths: [Float], intrinsics: Intrinsics) {
+        precondition(depths.count == columns * rows)
+        self.columns = columns; self.rows = rows
+        self.depths = depths; self.intrinsics = intrinsics
+    }
+
+    private func valid(_ d: Float) -> Bool { d.isFinite && d > 0.05 && d < 12 }
+
+    func cameraPoint(_ c: Int, _ r: Int) -> Vec3? {
+        let d = depths[r * columns + c]
+        guard valid(d) else { return nil }
+        let z = Double(d)
+        return Vec3((Double(c) + 0.5 - intrinsics.cx) / intrinsics.fx * z,
+                    -(Double(r) + 0.5 - intrinsics.cy) / intrinsics.fy * z, -z)
+    }
+
+    /// Weltpunkte mit Flächenrichtung. Kanten (Tiefensprünge) werden ausgelassen.
+    public func samples(pose: Pose) -> [SurfaceSample] {
+        var out: [SurfaceSample] = []
+        out.reserveCapacity(columns * rows)
+        guard columns > 1, rows > 1 else { return out }
+        for r in 0..<(rows - 1) {
+            for c in 0..<(columns - 1) {
+                guard let p = cameraPoint(c, r), let px = cameraPoint(c + 1, r), let py = cameraPoint(c, r + 1) else { continue }
+                let jump = max(abs(px.z - p.z), abs(py.z - p.z))
+                guard jump < max(0.05, -p.z * 0.15) else { continue }
+                var n = (px - p).scanCross(py - p).scanUnit
+                guard n.scanLength > 0.5 else { continue }
+                if n.scanDot(p) > 0 { n = -n } // zur Kamera zeigen lassen
+                out.append(SurfaceSample(point: pose.toWorld(p), normal: pose.rotation.rotate(n)))
+            }
+        }
+        return out
+    }
+
+    /// Mittlerer Abstand in der Bildmitte und naher Abstand (10 %) im ganzen Bild.
+    public var summary: DepthSummary? {
+        var centre: [Float] = [], all: [Float] = []
+        for r in 0..<rows {
+            for c in 0..<columns {
+                let d = depths[r * columns + c]
+                guard valid(d) else { continue }
+                all.append(d)
+                if c * 4 >= columns, c * 4 < columns * 3, r * 4 >= rows, r * 4 < rows * 3 { centre.append(d) }
+            }
+        }
+        guard all.count >= 8 else { return nil }
+        all.sort(); centre.sort()
+        let mid = centre.isEmpty ? all[all.count / 2] : centre[centre.count / 2]
+        return DepthSummary(median: Double(mid), near: Double(all[all.count / 10]), far: Double(all[all.count * 9 / 10]))
+    }
+}
+
+public struct DepthSummary: Sendable, Codable, Hashable {
+    public var median, near, far: Double
+    public init(median: Double, near: Double, far: Double) {
+        self.median = median; self.near = near; self.far = far
+    }
+}
+
+public enum CoverageLevel: Int, Sendable, Comparable, CaseIterable {
+    case none = 0   // gesehen, aber noch auf keinem Foto
+    case weak = 1   // zu wenige Fotos oder alle aus derselben Richtung
+    case good = 2
+    public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// Merkt sich je Oberflächenstück (Kantenlänge `size`), von wie vielen Fotos und aus welchen Richtungen es gesehen wurde.
+public struct SurfaceCoverage: Sendable, Codable {
+    public struct Key: Hashable, Sendable, Codable { public let x, y, z: Int32 }
+
+    public struct Patch: Sendable, Codable {
+        var pointSum = Vec3.zero
+        var normalSum = Vec3.zero
+        var samples = 0
+        public internal(set) var photos = 0
+        var directions: [Vec3] = []
+        public internal(set) var spread = 0.0 // größter Winkel zwischen zwei Blickrichtungen
+
+        public var point: Vec3 { samples > 0 ? pointSum / Double(samples) : .zero }
+        public var normal: Vec3 { normalSum.scanUnit }
+        public var level: CoverageLevel {
+            if photos == 0 { return .none }
+            return photos >= SurfaceCoverage.goodPhotos && spread >= SurfaceCoverage.goodSpread ? .good : .weak
+        }
+    }
+
+    public static let goodPhotos = 5
+    public static let goodSpread = 15.0
+    static let maxIncidence = 65.0
+    static let maxPatches = 40_000
+
+    public let size: Double
+    public private(set) var patches: [Key: Patch] = [:]
+
+    public init(size: Double = 0.2) { self.size = size }
+
+    func key(_ p: Vec3) -> Key? {
+        let q = (p / size).rounded(.down)
+        guard q.x.isFinite, q.y.isFinite, q.z.isFinite, abs(q.x) < 1e6, abs(q.y) < 1e6, abs(q.z) < 1e6 else { return nil }
+        return Key(x: Int32(q.x), y: Int32(q.y), z: Int32(q.z))
+    }
+
+    private mutating func note(_ s: SurfaceSample) -> Key? {
+        guard let k = key(s.point) else { return nil }
+        if patches[k] == nil && patches.count >= Self.maxPatches { return nil }
+        patches[k, default: Patch()].pointSum += s.point
+        patches[k]!.normalSum += s.normal
+        patches[k]!.samples += 1
+        return k
+    }
+
+    /// Laufend gesehene Flächen: legt Stücke an, zählt aber kein Foto.
+    public mutating func addSeen(_ samples: [SurfaceSample]) {
+        for s in samples { _ = note(s) }
+    }
+
+    /// Ein gültiges Foto von `camera` aus.
+    public mutating func addPhoto(from camera: Vec3, samples: [SurfaceSample]) {
+        var hit: Set<Key> = []
+        for s in samples {
+            let dir = (camera - s.point).scanUnit
+            guard dir.scanAngle(to: s.normal) <= Self.maxIncidence, let k = note(s) else { continue }
+            hit.insert(k)
+        }
+        for k in hit {
+            guard var p = patches[k] else { continue }
+            let dir = (camera - p.point).scanUnit
+            p.photos += 1
+            for d in p.directions { p.spread = max(p.spread, d.scanAngle(to: dir)) }
+            if p.directions.count < 16 { p.directions.append(dir) }
+            patches[k] = p
+        }
+    }
+
+    /// Anteil gut abgedeckter Fläche (0...1).
+    public var goodShare: Double {
+        guard !patches.isEmpty else { return 0 }
+        return Double(patches.values.reduce(0) { $0 + ($1.level == .good ? 1 : 0) }) / Double(patches.count)
+    }
+
+    /// Stücke im Umkreis, die nächsten zuerst; für die Anzeige im Raum.
+    public func nearest(to p: Vec3, radius: Double, limit: Int) -> [Patch] {
+        var list: [(Double, Patch)] = []
+        for patch in patches.values {
+            let d = (patch.point - p).scanLength
+            if d <= radius { list.append((d, patch)) }
+        }
+        list.sort { $0.0 < $1.0 }
+        return list.prefix(limit).map(\.1)
+    }
+}
+
+/// Rundum-Abdeckung für Objekte und Fahrzeuge: 30 Sektoren zu 12° in drei Höhenringen.
+public struct RingCoverage: Sendable, Codable, Hashable {
+    public static let sectors = 30
+    public static let bands: [ClosedRange<Double>] = [-30...12, 12...40, 40...85]
+
+    public var centre: Vec3
+    public private(set) var counts = [[Int]](repeating: [Int](repeating: 0, count: 30), count: 3)
+
+    public init(centre: Vec3) { self.centre = centre }
+
+    /// Sektor und Ring eines Standorts. Blickt die Kamera am Objekt vorbei, gibt es keinen.
+    public func cell(for pose: Pose) -> (band: Int, sector: Int)? {
+        let v = pose.position - centre
+        guard v.scanLength > 0.05, pose.forward.scanAngle(to: -v) < 35 else { return nil }
+        let azimuth = atan2(v.z, v.x) * 180 / .pi
+        let elevation = atan2(v.y, (v.x * v.x + v.z * v.z).squareRoot()) * 180 / .pi
+        guard let band = Self.bands.firstIndex(where: { $0.contains(elevation) }) else { return nil }
+        let positive = azimuth < 0 ? azimuth + 360 : azimuth
+        return (band, min(Self.sectors - 1, Int(positive / (360 / Double(Self.sectors)))))
+    }
+
+    public mutating func add(_ pose: Pose) {
+        if let c = cell(for: pose) { counts[c.band][c.sector] += 1 }
+    }
+
+    public func share(band: Int) -> Double {
+        Double(counts[band].filter { $0 > 0 }.count) / Double(Self.sectors)
+    }
+
+    /// Längste Lücke eines Rings in Grad.
+    public func largestGap(band: Int) -> Double {
+        let filled = counts[band].map { $0 > 0 }
+        guard filled.contains(true) else { return 360 }
+        var best = 0, run = 0
+        for i in 0..<(filled.count * 2) {
+            run = filled[i % filled.count] ? 0 : run + 1
+            best = max(best, min(run, filled.count))
+        }
+        return Double(best) * 360 / Double(Self.sectors)
+    }
+}

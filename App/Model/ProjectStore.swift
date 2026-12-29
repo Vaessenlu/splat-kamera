@@ -1,0 +1,134 @@
+import Foundation
+import Observation
+import ScanCore
+
+struct Project: Identifiable, Hashable, Sendable {
+    let folder: URL
+    var session: ScanSession
+    var id: UUID { session.id }
+
+    static func == (a: Self, b: Self) -> Bool { a.session == b.session && a.folder == b.folder }
+    func hash(into h: inout Hasher) { h.combine(session.id) }
+
+    static let sessionFile = "session.json"
+    static let mapFile = "karte.arworldmap"
+    static let coverageFile = "abdeckung.plist"
+}
+
+/// Schreibt Dateien nacheinander und außerhalb des Hauptthreads.
+actor DiskWriter {
+    static let shared = DiskWriter()
+
+    func write(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+
+    func save(_ s: ScanSession, in folder: URL) throws {
+        try write(SessionCoding.encode(s), to: folder.appending(path: Project.sessionFile))
+    }
+
+    func save(_ c: SurfaceCoverage, in folder: URL) throws {
+        let e = PropertyListEncoder()
+        e.outputFormat = .binary
+        try write(e.encode(c), to: folder.appending(path: Project.coverageFile))
+    }
+
+    func loadCoverage(in folder: URL) -> SurfaceCoverage? {
+        guard let d = try? Data(contentsOf: folder.appending(path: Project.coverageFile)) else { return nil }
+        return try? PropertyListDecoder().decode(SurfaceCoverage.self, from: d)
+    }
+
+    /// Schreibt die Posen-Dateien aller Abschnitte nach `export/`.
+    func export(_ s: ScanSession, coverage: SurfaceCoverage?, in folder: URL) throws {
+        let root = folder.appending(path: "export")
+        try? FileManager.default.removeItem(at: root)
+        for segment in Set(s.photos.map(\.segment)).sorted() {
+            // Die Oberflächenpunkte gehören immer zum aktuellen Abschnitt.
+            let points = segment == s.segment ? (coverage?.patches.values.filter { $0.photos > 0 }.map(\.point) ?? []) : []
+            for (path, text) in Exporter.files(for: s, segment: segment, points: points) {
+                try write(Data(text.utf8), to: root.appending(path: "abschnitt-\(segment)/\(path)"))
+            }
+        }
+    }
+}
+
+@MainActor @Observable final class ProjectStore {
+    private(set) var projects: [Project] = []
+    var message: String?
+
+    static var root: URL { URL.documentsDirectory }
+
+    func reload() {
+        let fm = FileManager.default
+        let folders = (try? fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        projects = folders.compactMap { f in
+            guard let d = try? Data(contentsOf: f.appending(path: Project.sessionFile)),
+                  let s = try? SessionCoding.decode(d) else { return nil }
+            return Project(folder: f, session: s)
+        }.sorted { $0.session.created > $1.session.created }
+    }
+
+    func create(name: String, preset: Preset, light: LightKind) throws -> Project {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? preset.title : trimmed
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        let safe = title.map { $0.isLetter || $0.isNumber || $0 == "-" ? String($0) : "-" }.joined()
+        var folder = Self.root.appending(path: "\(stamp)-\(safe)")
+        var n = 2
+        while FileManager.default.fileExists(atPath: folder.path) {
+            folder = Self.root.appending(path: "\(stamp)-\(safe)-\(n)")
+            n += 1
+        }
+        let s = ScanSession(name: title, preset: preset, light: light, device: DeviceInfo.model, system: DeviceInfo.system)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try SessionCoding.encode(s).write(to: folder.appending(path: Project.sessionFile), options: .atomic)
+        let p = Project(folder: folder, session: s)
+        projects.insert(p, at: 0)
+        return p
+    }
+
+    func update(_ p: Project) {
+        if let i = projects.firstIndex(where: { $0.id == p.id }) { projects[i] = p }
+    }
+
+    func delete(_ p: Project) {
+        do {
+            try FileManager.default.removeItem(at: p.folder)
+            projects.removeAll { $0.id == p.id }
+        } catch { message = error.localizedDescription }
+    }
+}
+
+enum DeviceInfo {
+    /// Gerätekennung, z. B. "iPhone19,3".
+    static let model: String = {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }()
+
+    static let system: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
+
+    static var freeGigabytes: Double {
+        let v = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return Double(v?.volumeAvailableCapacityForImportantUsage ?? 0) / 1e9
+    }
+}
+
+/// Merkt sich je Gerät, iOS-Version und Objektiv, welches RAW-Format der Kameratest für gut befunden hat.
+enum RawCapability {
+    private static func key(_ l: Lens) -> String { "rawformat.\(DeviceInfo.model).\(DeviceInfo.system).\(l.rawValue)" }
+
+    static func tested(_ l: Lens) -> RawFormat? {
+        UserDefaults.standard.string(forKey: key(l)).flatMap(RawFormat.init)
+    }
+
+    /// Ohne Test wird 48 MP mit fester Belichtung versucht; jedes Foto wird danach geprüft.
+    static func format(_ l: Lens) -> RawFormat { tested(l) ?? .pro48Speed }
+
+    static func store(_ f: RawFormat, for l: Lens) { UserDefaults.standard.set(f.rawValue, forKey: key(l)) }
+}

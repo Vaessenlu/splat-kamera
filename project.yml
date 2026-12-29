@@ -1,0 +1,52 @@
+# XcodeGen-Projektbeschreibung. Das .xcodeproj entsteht beim Bauen und wird nie eingecheckt.
+name: SplatKamera
+options:
+  bundleIdPrefix: de.vaessen-visualisation
+  deploymentTarget: { iOS: "27.0" }
+  projectFormat: xcode16_0
+packages:
+  ScanCore: { path: Packages/ScanCore }
+targets:
+  SplatKamera:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        type: syncedFolder
+    dependencies:
+      - package: ScanCore
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: Splat-Kamera
+        CFBundleDevelopmentRegion: de
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: Fotos für 3D-Scans aufnehmen und zeigen, wo im Raum schon fotografiert wurde.
+        NSMotionUsageDescription: Der Lagesensor erkennt Verwackeln und die Haltung des Telefons.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.vaessen-visualisation.splatkamera
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_OBJC_BRIDGING_HEADER: App/Support/ObjCCatch.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+schemes:
+  SplatKamera:
+    build: { targets: { SplatKamera: all } }

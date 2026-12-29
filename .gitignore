@@ -1,0 +1,11 @@
+*.xcodeproj/
+Config/Info.plist
+build/
+.build/
+Payload/
+*.ipa
+*.log
+__pycache__/
+.venv/
+.DS_Store
+doku/recherche/
