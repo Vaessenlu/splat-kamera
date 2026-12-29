@@ -50,6 +50,10 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
 
 ## Vorgaben anpassen
 
+Das Livebild bleibt beim Wählen einer Vorlage und beim Einstellen der Kamera sichtbar. Im Querformat stehen die Regler daneben. Die Vorschau zeigt das gewählte Objektiv. Ohne Profil nimmt die App eine kurze Lichtprobe. Beim Verstellen der Regler bleibt diese Probe gleich. Mit dem runden Pfeil kannst du am neuen Standort erneut messen. Für die Fotos folgt beim Start die vollständige Messung.
+
+**Übernehmen** behält die Änderungen für das Projekt. **Abbrechen** verwirft den Entwurf. Während der Aufnahme pausiert die Raumverfolgung für die Vorschau unter **Mehr**. Bleib bis zur Rückkehr des Suchers am selben Ort. Die Vorschau speichert kein Foto. Helligkeit und Farben eines später entwickelten RAW-Fotos können abweichen.
+
 - Unter **Neue Aufnahme → Deine Kamera** Aufnahmeart und Objektiv auswählen. Die Empfehlung darunter bleibt als Orientierung sichtbar. Im Rundgang steht nur die Hauptkamera zur Verfügung. 0,5x oder Tele wechselt zu RAW.
 - **Kamerawerte anpassen** öffnet die Einstellungen für das gewählte Objektiv. ISO, Verschlusszeit, Farbtemperatur, Tönung und Fokus einzeln einstellen. Eine feste Blende wird nur angezeigt. Bei verstellbarer Blende bietet die App den vom Gerät gemeldeten Bereich an.
 - Werte ohne eigene Vorgabe stammen aus dem Profil oder der Lichtmessung. Vor dem Start kann jedes Objektiv separat angepasst werden. **Zurücksetzen → Übernehmen** holt seine Vorgaben zurück. Das gespeicherte Profil bleibt unverändert.

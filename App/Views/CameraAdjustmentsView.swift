@@ -6,70 +6,46 @@ struct CameraAdjustmentsView: View {
     let lens: Lens
     let limits: ManualLimits
     let base: LockRecord?
-    let apply: (ManualAdjustments) -> Void
-    @State private var draft: ManualAdjustments
-    @Environment(\.dismiss) private var dismiss
-
-    init(lens: Lens, limits: ManualLimits, base: LockRecord?, initial: ManualAdjustments,
-         apply: @escaping (ManualAdjustments) -> Void) {
-        self.lens = lens
-        self.limits = limits
-        self.base = base
-        self.apply = apply
-        _draft = State(initialValue: initial)
-    }
+    @Binding var draft: ManualAdjustments
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    adjustment("ISO", $draft.iso, base: base?.iso, fallback: 100, range: limits.iso, step: 1) {
-                        $0.formatted(.number.precision(.fractionLength(0)))
-                    }
-                    shutterPicker
-                    adjustment("Blende", $draft.aperture, base: base?.aperture, fallback: limits.aperture.lowerBound,
-                               range: limits.aperture, step: 0.1, format: Theme.aperture)
-                } header: {
-                    Text("Belichtung")
-                } footer: {
-                    Text("Schalte nur die Werte ein, die du selbst festlegen möchtest. Die übrigen kommen aus dem Profil oder der Lichtmessung.")
+        Form {
+            Section {
+                adjustment("ISO", $draft.iso, base: base?.iso, fallback: 100, range: limits.iso, step: 1) {
+                    $0.formatted(.number.precision(.fractionLength(0)))
                 }
+                shutterPicker
+                adjustment("Blende", $draft.aperture, base: base?.aperture, fallback: limits.aperture.lowerBound,
+                           range: limits.aperture, step: 0.1, format: Theme.aperture)
+            } header: {
+                Text("Belichtung")
+            } footer: {
+                Text("Schalte nur die Werte ein, die du selbst festlegen möchtest. Die übrigen kommen aus dem Profil oder der Lichtmessung.")
+            }
 
-                Section("Weißabgleich") {
-                    if limits.canBalance {
-                        adjustment("Farbtemperatur", $draft.temperature, base: base?.temperature, fallback: 5500,
-                                   range: 2500...9000, step: 50) {
-                            $0.formatted(.number.precision(.fractionLength(0))) + " K"
-                        }
-                        adjustment("Tönung", $draft.tint, base: base?.tint, fallback: 0, range: -100...100, step: 1) {
-                            $0.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
-                        }
-                    } else {
-                        Text("Dieses Objektiv lässt den Weißabgleich nicht von Hand einstellen.").foregroundStyle(.secondary)
+            Section("Weißabgleich") {
+                if limits.canBalance {
+                    adjustment("Farbtemperatur", $draft.temperature, base: base?.temperature, fallback: 5500,
+                               range: 2500...9000, step: 50) {
+                        $0.formatted(.number.precision(.fractionLength(0))) + " K"
                     }
-                }
-
-                focusSection
-
-                Section {
-                    Button("Zurücksetzen", systemImage: "arrow.counterclockwise") {
-                        draft = ManualAdjustments()
+                    adjustment("Tönung", $draft.tint, base: base?.tint, fallback: 0, range: -100...100, step: 1) {
+                        $0.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
                     }
-                    .disabled(draft.isEmpty)
-                } footer: {
-                    Text("Stellt die Vorgaben für \(lens.deviceTitle) wieder her. Dein gespeichertes Profil bleibt erhalten.")
+                } else {
+                    Text("Dieses Objektiv lässt den Weißabgleich nicht von Hand einstellen.").foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Kamera \(lens.deviceTitle)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Übernehmen") {
-                        apply(draft)
-                        dismiss()
-                    }
+
+            focusSection
+
+            Section {
+                Button("Zurücksetzen", systemImage: "arrow.counterclockwise") {
+                    draft = ManualAdjustments()
                 }
+                .disabled(draft.isEmpty)
+            } footer: {
+                Text("Stellt die Vorgaben für \(lens.deviceTitle) wieder her. Dein gespeichertes Profil bleibt erhalten.")
             }
         }
     }

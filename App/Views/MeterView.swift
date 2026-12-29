@@ -23,6 +23,7 @@ struct MeterView: View {
         }
         .padding(14)
         .onAppear { light = model.session.light }
+        .cameraEditor(model, light: light)
     }
 
     private var card: some View {

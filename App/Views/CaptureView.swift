@@ -396,9 +396,15 @@ struct CaptureOptions: View {
                 .disabled(model.phase != .live || model.busy)
                 Section("Tipp für \(model.session.preset.title)") { Text(model.session.preset.guide).font(.callout) }
             }
+            .cameraEditor(model, light: model.session.light)
             .navigationTitle("Mehr")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }.disabled(model.busy || model.editor != nil)
+                }
+            }
+            .interactiveDismissDisabled(model.busy || model.editor != nil)
         }
     }
 

@@ -33,6 +33,7 @@ import SwiftUI
     private(set) var coverage = SurfaceCoverage()
     private(set) var surfaceSummary = SurfaceCoverage.Summary()
     private(set) var mapSurface: [SurfaceCoverage.Patch] = []
+    private(set) var editor: SettingsPreview?
     var viewingOptions = false
     var viewingMap = false {
         didSet { mapSurface = viewingMap ? coverage.mapPoints(in: session.ring) : [] }
@@ -160,7 +161,11 @@ import SwiftUI
         surfaceSummary = coverage.summary(in: session.ring)
         coverageReady = true
         redrawMarkers()
-        if session.lock(lens) == nil { await beginMetering() } else { startAR() }
+        if session.lock(lens) == nil {
+            busy = true
+            await beginMetering()
+            busy = false
+        } else { startAR() }
     }
 
     /// Beim Verlassen: Karte sichern, damit die Positionen beim nächsten Öffnen wieder stimmen.
@@ -170,6 +175,8 @@ import SwiftUI
         redraw?.cancel()
         work?.cancel()      // beendet nur Warteschleifen
         await work?.value   // ein laufendes Foto wird noch fertig gespeichert
+        await editor?.stop()
+        editor = nil
         await persist()
         arSession.pause()
         await raw.stop()
@@ -219,7 +226,7 @@ import SwiftUI
 
     /// Führt genau eine Kameraaufgabe zur Zeit aus.
     private func run(_ job: @escaping @MainActor () async throws -> Void) {
-        guard !busy, !closed else { return }
+        guard !busy, !closed, editor == nil else { return }
         busy = true
         work = Task {
             do { try await job() }
@@ -587,33 +594,76 @@ import SwiftUI
 
     // MARK: Einstellungen während der Aufnahme
 
-    /// Nur das aktuelle Objektiv ändern. Die ursprünglichen Mess- oder
-    /// Profilwerte bleiben als Vorgabe erhalten, auch nach erneutem Öffnen.
-    func adjust(_ edits: ManualAdjustments) {
-        guard phase == .live || phase == .metering, !busy else { return }
-        let chosen = lens
+    /// Beim erneuten Einmessen existieren noch alte Werte. Für die
+    /// Vorschau erst wieder verwenden, wenn die Messung abgeschlossen ist.
+    var previewReference: LockRecord? {
+        phase == .metering && applied == nil ? nil : session.reference(lens)
+    }
+
+    /// Die Vorschau verwendet das physische Objektiv, auch für 0,5x und
+    /// Tele. Währenddessen dürfen weder ARKit noch die Messkamera laufen.
+    func beginPreview() {
+        guard phase == .live || phase == .metering else { return }
         run { [self] in
-            guard let base = session.reference(chosen) else {
-                session.remember(edits, for: chosen)
-                await save()
-                say("Deine Werte werden beim Einmessen übernommen.", .info)
+            if phase == .live {
+                phase = .handover
+                stationMap = try? await arSession.currentWorldMap()
+                guard !closed else { return }
+                arSession.pause()
+            } else {
+                await raw.stop()
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            guard !closed else { return }
+            if phase == .handover, !viewingOptions {
+                resumeExpected = nil
+                relocalize()
                 return
             }
-            let updated = try CameraLock.adjusted(base, for: chosen, with: edits)
-            session.remember(edits, for: chosen)
-            session.setAdjustedLock(updated, for: chosen)
-            meterNotes = []
-            applied = nil
-            await save()
+            editor = SettingsPreview()
+        }
+    }
+
+    /// Abbrechen lässt die Messung und die gespeicherten Werte unverändert.
+    func finishPreview(_ edits: ManualAdjustments?) {
+        guard let preview = editor, !busy, !closed else { return }
+        editor = nil
+        run { [self] in
+            await preview.stop()
+            try await Task.sleep(for: .milliseconds(150))
+            guard !closed else { return }
+            if let edits {
+                do { try await storeAdjustments(edits) }
+                catch { say(error.localizedDescription, .problem) }
+            }
             if phase == .metering {
-                applied = try await raw.apply(updated)
-            } else if phase == .live {
-                if chosen == .wide { await lockAR() }
-                if session.mode == .raw {
-                    say("Zielwerte gespeichert. Die Kamera prüft sie beim nächsten RAW-Foto.", .info)
-                }
+                let restore = applied != nil
+                applied = nil
+                do {
+                    try await raw.start(lens)
+                    if restore, let lock { applied = try await raw.apply(lock) }
+                    else { try await raw.startMetering() }
+                } catch { phase = .failed(error.localizedDescription) }
+            } else if phase == .handover {
+                viewingOptions = false
+                resumeExpected = nil
+                applied = nil
+                relocalize()
             }
         }
+    }
+
+    private func storeAdjustments(_ edits: ManualAdjustments) async throws {
+        if let base = previewReference {
+            let updated = try CameraLock.adjusted(base, for: lens, with: edits)
+            session.remember(edits, for: lens)
+            session.setAdjustedLock(updated, for: lens)
+            meterNotes = []
+        } else {
+            session.remember(edits, for: lens)
+            say("Deine Werte werden beim Einmessen übernommen.", .info)
+        }
+        await save()
     }
 
     func setMode(_ m: CaptureMode) {
@@ -636,7 +686,10 @@ import SwiftUI
         var edits = session.adjustments(lens)
         edits.lensPosition = nil
         edits.refocus = true
-        adjust(edits)
+        run { [self] in
+            try await storeAdjustments(edits)
+            if lens == .wide { await lockAR() }
+        }
     }
 
     /// Autofokus ist eine einmalige Aktion. Spätere Änderungen, etwa an ISO,
@@ -943,6 +996,7 @@ import SwiftUI
 
     /// Nach einer Unterbrechung misst iOS neu; die festen Werte müssen wieder gesetzt werden.
     func becameActive() {
+        guard editor == nil else { return }
         switch phase {
         case .live: Task { await lockAR() }
         case .station:
