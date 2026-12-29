@@ -22,6 +22,26 @@ public struct DepthGrid: Sendable {
 
     private func valid(_ d: Float) -> Bool { d.isFinite && d > 0.05 && d < 12 }
 
+    /// Für das Fadenkreuz zählt nur das kleine Feld in der Mitte. Der Median
+    /// des ganzen Motivs würde kleine Gegenstände auf die Wand dahinter setzen.
+    public var aimPoint: Vec3? {
+        guard columns >= 2, rows >= 2 else { return nil }
+        let x = columns / 2, y = rows / 2
+        let values = [depths[(y - 1) * columns + x - 1], depths[(y - 1) * columns + x],
+                      depths[y * columns + x - 1], depths[y * columns + x]].filter(valid).sorted()
+        guard values.count >= 3 else { return nil }
+        let z = Double(values[values.count / 2])
+        guard values.count(where: { abs(Double($0) - z) < max(0.04, 0.08 * z) }) >= 3 else { return nil }
+        return Vec3((Double(columns) / 2 - intrinsics.cx) * z / intrinsics.fx,
+                    (intrinsics.cy - Double(rows) / 2) * z / intrinsics.fy, -z)
+    }
+
+    /// Nur ein frisches, zum Standort passendes Tiefenbild als Ersatz verwenden.
+    public static func isAligned(from source: Pose, to camera: Pose, age: Double) -> Bool {
+        (0...0.6).contains(age) && (source.position - camera.position).scanLength <= 0.08
+            && source.rotation.degrees(to: camera.rotation) <= 8
+    }
+
     func cameraPoint(_ c: Int, _ r: Int) -> Vec3? {
         let d = depths[r * columns + c]
         guard valid(d) else { return nil }
@@ -110,6 +130,14 @@ public struct SurfaceCoverage: Sendable, Codable {
     public private(set) var patches: [Key: Patch] = [:]
 
     public init(size: Double = 0.2) { self.size = size }
+
+    public init(preset: Preset) {
+        switch preset {
+        case .object, .detail: self.init(size: 0.05)
+        case .vehicle, .person: self.init(size: 0.1)
+        default: self.init()
+        }
+    }
 
     func key(_ p: Vec3) -> Key? {
         let q = (p / size).rounded(.down)
@@ -210,17 +238,42 @@ public struct SurfaceCoverage: Sendable, Codable {
     }
 
     /// Anteil gut abgedeckter Fläche (0...1).
-    public var goodShare: Double {
-        guard !patches.isEmpty else { return 0 }
-        return Double(patches.values.reduce(0) { $0 + ($1.level == .good ? 1 : 0) }) / Double(patches.count)
+    public var goodShare: Double { summary(in: nil).goodShare }
+
+    public struct Summary: Equatable, Sendable {
+        public private(set) var unseen = 0, weak = 0, good = 0
+        public var total: Int { unseen + weak + good }
+        public var goodShare: Double { total == 0 ? 0 : Double(good) / Double(total) }
+        public init() {}
+
+        fileprivate mutating func add(_ level: CoverageLevel) {
+            switch level {
+            case .none: unseen += 1
+            case .weak: weak += 1
+            case .good: good += 1
+            }
+        }
+    }
+
+    /// Nur vermessene Flächen. Über die unbekannte Rückseite sagen die Ringe mehr.
+    public func summary(in ring: RingCoverage?) -> Summary {
+        var result = Summary()
+        for patch in patches.values where ring?.includes(patch.point) != false { result.add(patch.level) }
+        return result
+    }
+
+    public func mapPoints(in ring: RingCoverage?) -> [Patch] {
+        let all = patches.values.filter { ring?.includes($0.point) != false }
+        let step = max(1, (all.count + 5999) / 6000)
+        return stride(from: 0, to: all.count, by: step).map { all[$0] }
     }
 
     /// Stücke im Umkreis, die nächsten zuerst; für die Anzeige im Raum.
-    public func nearest(to p: Vec3, radius: Double, limit: Int) -> [Patch] {
+    public func nearest(to p: Vec3, radius: Double, limit: Int, in ring: RingCoverage? = nil) -> [Patch] {
         var list: [(Double, Patch)] = []
         for patch in patches.values {
             let d = (patch.point - p).scanLength
-            if d <= radius { list.append((d, patch)) }
+            if d <= radius, ring?.includes(patch.point) != false { list.append((d, patch)) }
         }
         list.sort { $0.0 < $1.0 }
         return list.prefix(limit).map(\.1)
@@ -236,10 +289,56 @@ public struct RingCoverage: Sendable, Codable, Hashable {
 
     /// Grenzwinkel zwischen den Ringen in Grad; nil = 12 und 40 (kleine Objekte).
     public var limits: [Double]?
+    /// Geschätzter Umkreis für die Flächenanzeige. Alte Projekte behalten alle Flächen.
+    public private(set) var radius: Double?
 
     public init(centre: Vec3, limits: [Double]? = nil) {
         self.centre = centre
         self.limits = limits
+    }
+
+    public init(preset: Preset, camera: Pose, aimPoint: Vec3) {
+        let z = -aimPoint.z
+        let offset = preset.centreOffset(distance: z)
+        self.init(centre: camera.toWorld(aimPoint + aimPoint.scanUnit * offset), limits: preset.ringLimits)
+        switch preset {
+        case .object: radius = max(0.12, z * 0.55)
+        case .vehicle: radius = 3
+        case .person: radius = 1.2
+        default: break
+        }
+    }
+
+    public func includes(_ point: Vec3) -> Bool {
+        guard let radius else { return true }
+        return (point - centre).scanLength <= radius
+    }
+
+    /// Die Karte kann nachträglich korrigierte Kamerapositionen liefern.
+    public mutating func recount(_ photos: [PhotoRecord]) {
+        counts = Array(repeating: Array(repeating: 0, count: Self.sectors), count: 3)
+        for photo in photos { add(photo) }
+    }
+
+    public mutating func add(_ photo: PhotoRecord) {
+        guard photo.countsForCoverage, photo.intrinsics.contains(photo.pose.toCamera(centre)) else { return }
+        add(photo.pose)
+    }
+
+    /// Im aktuellen Ring zuerst die nächste Lücke suchen, auch über die 0°-Grenze.
+    /// Positive Schritte führen beim Blick zur Mitte nach links.
+    public func nextGap(from pose: Pose) -> (band: Int, sector: Int, steps: Int)? {
+        guard let here = cell(for: pose) else { return nil }
+        let bands = [here.band, 1, 0, 2]
+        for band in bands {
+            for distance in 0...(Self.sectors / 2) {
+                for step in [distance, -distance] {
+                    let sector = (here.sector + step + Self.sectors) % Self.sectors
+                    if counts[band][sector] == 0 { return (band, sector, step) }
+                }
+            }
+        }
+        return nil
     }
 
     /// Sektor und Ring eines Standorts. Blickt die Kamera am Objekt vorbei, gibt es keinen.
@@ -273,5 +372,12 @@ public struct RingCoverage: Sendable, Codable, Hashable {
             best = max(best, min(run, filled.count))
         }
         return Double(best) * 360 / Double(Self.sectors)
+    }
+}
+
+extension PhotoRecord {
+    /// Unsichere Fotos bleiben im Projekt, füllen aber keine Lücke.
+    public var countsForCoverage: Bool {
+        flags.isDisjoint(with: [.blurRisk, .trackingLimited, .outOfFocusRange]) && positionSigma <= 0.1
     }
 }

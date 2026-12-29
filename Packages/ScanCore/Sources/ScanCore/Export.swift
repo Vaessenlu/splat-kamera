@@ -31,20 +31,32 @@ public enum Exporter {
     public static func files(for session: ScanSession, segment: Int, points: [Vec3]) -> [String: String] {
         let photos = session.photos.filter { $0.segment == segment }.sorted { $0.number < $1.number }
         guard !photos.isEmpty else { return [:] }
-        let groups = Array(Set(photos.map(\.group))).sorted()
+        // Auch innerhalb einer Gruppe können sich die Bildmitte nach einer
+        // halben Drehung oder die tatsächlich gelieferte Auflösung unterscheiden.
+        // Nur im Export identische Kalibrierungen teilen sich eine Kamera.
+        struct Camera: Hashable {
+            let group: String
+            let parameters: String
+        }
+        let calibration = photos.map { p in
+            let k = p.uprightIntrinsics
+            let params = "\(k.width) \(k.height) \(n(k.fx, 3)) \(n(k.fy, 3)) \(n(k.cx, 3)) \(n(k.cy, 3))"
+            return Camera(group: p.group, parameters: params)
+        }
+        let models = Set(calibration).sorted { ($0.group, $0.parameters) < ($1.group, $1.parameters) }
+        let ids = Dictionary(uniqueKeysWithValues: zip(models, 1...))
         var out: [String: String] = [:]
 
         // COLMAP
         var cameras = "# CAMERA_ID, MODEL, WIDTH, HEIGHT, PARAMS[] (fx, fy, cx, cy, k1, k2, p1, p2) - Startwerte, in COLMAP verfeinern\n"
-        for (i, g) in groups.enumerated() {
-            let k = photos.first { $0.group == g }!.uprightIntrinsics
-            cameras += "\(i + 1) OPENCV \(k.width) \(k.height) \(n(k.fx, 3)) \(n(k.fy, 3)) \(n(k.cx, 3)) \(n(k.cy, 3)) 0 0 0 0\n"
+        for (i, model) in models.enumerated() {
+            cameras += "\(i + 1) OPENCV \(model.parameters) 0 0 0 0\n"
         }
         var images = "# IMAGE_ID, QW, QX, QY, QZ, TX, TY, TZ, CAMERA_ID, NAME\n"
         var centres = "", scale = "#name,x,y,alt,xacc,yacc,altacc\n"
-        for p in photos {
+        for (p, model) in zip(photos, calibration) {
             let c = colmapPose(p), pos = world(p).position
-            let cam = groups.firstIndex(of: p.group)! + 1
+            let cam = ids[model]!
             images += "\(p.number) \(n(c.q.w, 9)) \(n(c.q.x, 9)) \(n(c.q.y, 9)) \(n(c.q.z, 9)) \(n(c.t.x)) \(n(c.t.y)) \(n(c.t.z)) \(cam) \(p.developedName)\n\n"
             centres += "\(p.developedName) \(n(pos.x)) \(n(pos.y)) \(n(pos.z))\n"
             let s = n(p.positionSigma, 3)
@@ -75,7 +87,18 @@ public enum Exporter {
             "transform_matrix": [\(m)]}
             """)
         }
-        out["transforms.json"] = "{\n  \"camera_model\": \"OPENCV\",\n  \"frames\": [\n\(frames.joined(separator: ",\n"))\n  ]\n}\n"
+        // Die COLMAP-Punkte und die Kameras sind bereits im selben Raum.
+        // Ohne Angabe dreht nerfstudio bei vorhandenem COLMAP-Ordner erneut.
+        out["transforms.json"] = """
+        {
+          "camera_model": "OPENCV",
+          "applied_transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]],
+          "frames": [
+        \(frames.joined(separator: ",\n"))
+          ]
+        }
+
+        """
         return out
     }
 

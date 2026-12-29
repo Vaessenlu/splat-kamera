@@ -115,7 +115,10 @@ import UIKit
             row.time = s.time; row.iso = s.iso; row.aperture = s.aperture
             row.baselineExposure = s.baselineExposure
             row.megabytes = Double(s.data.count) / 1e6
-            row.passed = (s.deviation(from: a) ?? 9) < 0.1 && (!format.is48 || s.is48)
+            var target = r
+            target.time = a.time; target.iso = a.iso; target.aperture = a.aperture
+            row.passed = target.exposureFlag(time: s.time, iso: s.iso, aperture: s.aperture, mode: .raw) == nil
+                && (!format.is48 || s.is48)
         } catch {
             row.error = error.localizedDescription
             switch error as? CameraError {

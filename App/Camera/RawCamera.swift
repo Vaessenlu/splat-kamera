@@ -12,14 +12,6 @@ struct Shot: Sendable {
     var aperture: Double?
     var baselineExposure: Double?
 
-    /// Größte Abweichung von Zeit, ISO und Blende in Blendenstufen; nil, wenn die Datei keine Werte nennt.
-    func deviation(from a: AppliedExposure) -> Double? {
-        guard let time, let iso, time > 0, iso > 0 else { return nil }
-        var d = max(abs(log2(time / a.time)), abs(log2(iso / a.iso)))
-        if let aperture, aperture > 0 { d = max(d, abs(log2(aperture / a.aperture))) }
-        return d
-    }
-
     var is48: Bool { width * height > 40_000_000 }
 }
 

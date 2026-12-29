@@ -38,10 +38,23 @@ public struct LockRecord: Sendable, Codable, Hashable {
         self.lensPosition = lensPosition; self.focusDistance = focusDistance
         self.generation = generation
     }
+
+    /// Mit den Zielwerten vergleichen, auch wenn die Kamera schon beim Setzen
+    /// ausweichen musste. Fehlende Angaben sind kein Nachweis.
+    public func exposureFlag(time: Double?, iso: Double?, aperture: Double?, mode: CaptureMode) -> PhotoFlag? {
+        let tolerance = mode == .raw ? 0.10 : 0.15
+        var incomplete = false
+        for (value, expected, scale) in [(time, self.time, 1.0), (iso, self.iso, 1.0), (aperture, self.aperture, 2.0)] {
+            guard let value, value.isFinite, value > 0, expected > 0 else { incomplete = true; continue }
+            if abs(log2(value / expected)) * scale > tolerance { return .exposureDiffers }
+        }
+        return incomplete ? .exposureUnknown : nil
+    }
 }
 
 public enum PhotoFlag: String, Sendable, Codable, Hashable, CaseIterable {
     case exposureDiffers   // Datei hat andere Belichtung als eingestellt
+    case exposureUnknown
     case smallerThanWanted // z. B. 12 statt 48 MP
     case blurRisk
     case outOfFocusRange
@@ -50,6 +63,7 @@ public enum PhotoFlag: String, Sendable, Codable, Hashable, CaseIterable {
     public var title: String {
         switch self {
         case .exposureDiffers: "Belichtung weicht ab"
+        case .exposureUnknown: "Belichtung nicht vollständig prüfbar"
         case .smallerThanWanted: "Weniger Megapixel als verlangt"
         case .blurRisk: "Verwacklungsgefahr"
         case .outOfFocusRange: "Außerhalb des Schärfebereichs"

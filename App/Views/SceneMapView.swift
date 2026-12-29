@@ -5,6 +5,7 @@ import SwiftUI
 struct SceneMapView: View {
     var photos: [PhotoRecord]
     var current: Pose?
+    var currentLens: Lens = .wide
     var ring: RingCoverage?
     var surface: [SurfaceCoverage.Patch] = []
     var interactive = false
@@ -17,7 +18,9 @@ struct SceneMapView: View {
 
     var body: some View {
         Canvas { ctx, size in
-            let positions = photos.map(\.pose.position) + (current.map { [$0.position] } ?? [])
+            var positions = photos.map(\.pose.position) + (current.map { [$0.position] } ?? [])
+            if let centre = ring?.centre { positions.append(centre) }
+            if interactive { positions += surface.map(\.point) }
             guard let first = positions.first else { return }
             var lo = first, hi = first
             for p in positions { lo = Vec3(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)); hi = Vec3(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)) }
@@ -49,7 +52,7 @@ struct SceneMapView: View {
                 let q = project(c)
                 ctx.stroke(Path(ellipseIn: CGRect(x: q.x - 5, y: q.y - 5, width: 10, height: 10)), with: .color(.white), lineWidth: 1.5)
             }
-            if let current { draw(current, lens: .wide, color: .white, length: size0 * 1.5, width: 2.2) }
+            if let current { draw(current, lens: currentLens, color: .white, length: size0 * 1.5, width: 2.2) }
 
             func draw(_ pose: Pose, lens: Lens, color: Color, length: Double, width: Double) {
                 let k = Intrinsics(width: 4, height: 3, focal35mm: lens.nominalFocal35)
@@ -66,6 +69,7 @@ struct SceneMapView: View {
                 ctx.stroke(edges, with: .color(color.opacity(0.8)), lineWidth: width * 0.7)
             }
         }
+        .clipped()
         .gesture(DragGesture().updating($drag) { v, s, _ in s = v.translation }
             .onEnded { yaw += $0.translation.width * 0.01; pitch = min(max(pitch + $0.translation.height * 0.01, 0), .pi / 2) },
             isEnabled: interactive)
@@ -84,6 +88,7 @@ struct RingView: View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2), r = min(size.width, size.height) / 2
             let here = current.flatMap { ring.cell(for: $0) }
+            let next = current.flatMap { ring.nextGap(from: $0) }
             for band in 0..<3 {
                 let outer = r * (1 - Double(band) * 0.27), inner = outer - r * 0.22
                 for s in 0..<RingCoverage.sectors {
@@ -93,7 +98,8 @@ struct RingView: View {
                     path.addArc(center: c, radius: inner, startAngle: b, endAngle: a, clockwise: true)
                     path.closeSubpath()
                     let active = here?.band == band && here?.sector == s
-                    ctx.fill(path, with: .color(ring.counts[band][s] > 0 ? Theme.accent : .white.opacity(0.18)))
+                    let target = next?.band == band && next?.sector == s
+                    ctx.fill(path, with: .color(target ? .yellow : (ring.counts[band][s] > 0 ? Theme.accent : .white.opacity(0.18))))
                     if active { ctx.stroke(path, with: .color(.white), lineWidth: 2) }
                 }
             }

@@ -63,12 +63,44 @@ actor DiskWriter {
 
 @MainActor @Observable final class ProjectStore {
     private(set) var projects: [Project] = []
+    private(set) var profiles: [CameraProfile] = []
+    private var profileReadError: (any Error)?
     var message: String?
 
     static var root: URL { URL.documentsDirectory }
 
+    // Außerhalb der Projektordner, damit ein ZIP keine anderen Profile enthält.
+    private static var profileFile: URL {
+        URL.applicationSupportDirectory.appending(path: "Umgebungsprofile-\(DeviceInfo.model).json")
+    }
+
+    private func writeProfiles(_ updated: [CameraProfile]) throws {
+        // Eine unlesbare Profildatei nie durch eine leere Liste überschreiben.
+        if let profileReadError { throw profileReadError }
+        let file = Self.profileFile
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(updated).write(to: file, options: .atomic)
+        profiles = updated
+    }
+
+    func saveProfile(_ profile: CameraProfile) throws {
+        try writeProfiles([profile] + profiles.filter { $0.name.localizedCaseInsensitiveCompare(profile.name) != .orderedSame })
+    }
+
+    func deleteProfile(_ id: UUID) throws {
+        try writeProfiles(profiles.filter { $0.id != id })
+    }
+
     func reload() {
         let fm = FileManager.default
+        profileReadError = nil
+        if fm.fileExists(atPath: Self.profileFile.path) {
+            do { profiles = try JSONDecoder().decode([CameraProfile].self, from: Data(contentsOf: Self.profileFile)) }
+            catch {
+                profileReadError = error
+                message = "Die Umgebungsprofile konnten nicht geladen werden."
+            }
+        } else { profiles = [] }
         let folders = (try? fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         projects = folders.compactMap { f in
             guard let d = try? Data(contentsOf: f.appending(path: Project.sessionFile)),
@@ -77,7 +109,7 @@ actor DiskWriter {
         }.sorted { $0.session.created > $1.session.created }
     }
 
-    func create(name: String, preset: Preset, light: LightKind) throws -> Project {
+    func create(name: String, preset: Preset, light: LightKind, profile: CameraProfile? = nil, keepFocus: Bool = false) throws -> Project {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmed.isEmpty ? preset.title : trimmed
         let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
@@ -88,7 +120,15 @@ actor DiskWriter {
             folder = Self.root.appending(path: "\(stamp)-\(safe)-\(n)")
             n += 1
         }
-        let s = ScanSession(name: title, preset: preset, light: light, device: DeviceInfo.model, system: DeviceInfo.system)
+        let s: ScanSession
+        if let profile {
+            guard let fresh = profile.newSession(name: title, preset: preset, device: DeviceInfo.model, system: DeviceInfo.system, keepFocus: keepFocus),
+                  Lens.available.contains(fresh.activeLens), Lens.available.allSatisfy({ fresh.lock($0) != nil })
+            else { throw CameraError.setup }
+            s = fresh
+        } else {
+            s = ScanSession(name: title, preset: preset, light: light, device: DeviceInfo.model, system: DeviceInfo.system)
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try SessionCoding.encode(s).write(to: folder.appending(path: Project.sessionFile), options: .atomic)
         let p = Project(folder: folder, session: s)

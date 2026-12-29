@@ -94,10 +94,16 @@ struct NewProjectView: View {
     @State private var name = ""
     @State private var preset = Preset.room
     @State private var light = LightKind.lamps
+    @State private var profileID: UUID?
+    @State private var keepFocus = false
+    private var profile: CameraProfile? { store.profiles.first { $0.id == profileID } }
 
     var body: some View {
         NavigationStack {
             Form {
+                if !store.profiles.isEmpty {
+                    ProfileSection(selection: $profileID, keepFocus: $keepFocus)
+                }
                 Section("Was nimmst du auf?") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
                         ForEach(Preset.allCases) { p in
@@ -124,11 +130,14 @@ struct NewProjectView: View {
                     LabeledContent("Aufnahmeart", value: preset.defaultMode.title)
                     Text(preset.guide).font(.callout).foregroundStyle(.secondary)
                 }
-                Section {
-                    Picker("Licht", selection: $light) { ForEach(LightKind.allCases, id: \.self) { Text($0.title).tag($0) } }
-                        .pickerStyle(.segmented)
-                } header: { Text("Licht") } footer: {
-                    Text(light == .daylight ? "Kurze Verschlusszeit gegen Verwackeln." : "1/100 s, damit Lampen keine Streifen im Bild erzeugen.")
+                if profile == nil {
+                    Section {
+                        Picker("Licht", selection: $light) { ForEach(LightKind.allCases, id: \.self) { Text($0.title).tag($0) } }
+                            .pickerStyle(.segmented)
+                    } header: { Text("Licht") } footer: {
+                        Text(light == .daylight ? "Kurze Verschlusszeit gegen Verwackeln." : "1/100 s, damit Lampen keine Streifen im Bild erzeugen.")
+                        if store.profiles.isEmpty { Text("Nach dem Einmessen kannst du unter „Mehr“ ein Umgebungsprofil speichern.") }
+                    }
                 }
                 Section("Name") { TextField(preset.title, text: $name) }
                 Section("Vorher prüfen") {
@@ -142,7 +151,7 @@ struct NewProjectView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Starten") {
                         do {
-                            let p = try store.create(name: name, preset: preset, light: light)
+                            let p = try store.create(name: name, preset: preset, light: light, profile: profile, keepFocus: keepFocus)
                             dismiss()
                             start(p)
                         } catch { store.message = error.localizedDescription; dismiss() }

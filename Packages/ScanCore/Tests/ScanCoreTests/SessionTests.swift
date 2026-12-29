@@ -12,6 +12,16 @@ func record(_ number: Int, _ pose: Pose, turns: Int = 0, group: String = "raw48_
 }
 
 @Suite struct SessionTests {
+    @Test func exposureChecksEveryValueInTheFile() {
+        let wanted = record(1, .identity).lockForTest
+        #expect(wanted.exposureFlag(time: 0.01, iso: 200, aperture: 2.8, mode: .raw) == nil)
+        // Die gleiche Helligkeit reicht nicht aus, wenn iOS Zeit oder ISO geändert hat.
+        #expect(wanted.exposureFlag(time: 0.02, iso: 100, aperture: 2.8, mode: .raw) == .exposureDiffers)
+        #expect(wanted.exposureFlag(time: 0.01, iso: 200, aperture: 1.8, mode: .walk) == .exposureDiffers)
+        #expect(wanted.exposureFlag(time: 0.01, iso: 200, aperture: nil, mode: .raw) == .exposureUnknown)
+        #expect(wanted.exposureFlag(time: nil, iso: 400, aperture: nil, mode: .walk) == .exposureDiffers)
+    }
+
     @Test func roundTrip() throws {
         var s = ScanSession(name: "Küche", preset: .room, light: .lamps, device: "x", system: "27", created: Date(timeIntervalSince1970: 1_798_500_000))
         s.setLock(record(1, .identity).lockForTest, for: .wide)
@@ -162,5 +172,71 @@ extension PhotoRecord {
         let r = ApertureChoice.sharpRange(focus: 3, aperture: 2.8, lens: .wide)
         #expect(close(r.lowerBound, 2.1, 0.1) && close(r.upperBound, 5.3, 0.3))
         #expect(ApertureChoice.sharpRange(focus: 1.7, aperture: 2.2, lens: .ultraWide).upperBound == 1000)
+    }
+}
+
+extension AdvisorTests {
+    @Test func lidarTargetsTheObjectInsteadOfTheBackground() throws {
+        let k = Intrinsics(width: 32, height: 24, focal35mm: 24)
+        var values = [Float](repeating: 4, count: 32 * 24)
+        func grid() -> DepthGrid { DepthGrid(columns: 32, rows: 24, depths: values, intrinsics: k) }
+        for y in 11...12 { for x in 15...16 { values[y * 32 + x] = 1 } }
+        #expect(grid().summary?.median == 4)
+        let point = try #require(grid().aimPoint)
+        #expect(close(point, Vec3(0, 0, -1)))
+        let ring = RingCoverage(preset: .object, camera: .identity, aimPoint: point)
+        #expect(close(ring.centre, Vec3(0, 0, -1.25)))
+        var coverage = SurfaceCoverage(preset: .object)
+        #expect(coverage.size < SurfaceCoverage().size)
+        let samples = [SurfaceSample(point: point, normal: Vec3(0, 0, 1)),
+                       SurfaceSample(point: Vec3(0, 0, -4), normal: Vec3(0, 0, 1))]
+        coverage.addSeen(samples)
+        #expect(coverage.summary(in: ring).unseen == 1)
+        #expect(coverage.summary(in: nil).unseen == 2)
+        #expect(coverage.mapPoints(in: ring).map(\.point) == [point])
+        coverage.addPhoto(from: .zero, samples: samples)
+        #expect(coverage.summary(in: ring).weak == 1)
+        for i in 1...4 { coverage.addPhoto(from: Vec3(0.1 * Double(i), 0, 0), samples: samples) }
+        #expect(coverage.summary(in: ring).good == 1)
+        #expect(coverage.summary(in: ring).goodShare == 1)
+        for y in 11...12 { for x in 15...16 { values[y * 32 + x] = .nan } }
+        #expect(grid().aimPoint == nil)
+    }
+
+    @Test func noCoverageFromStaleDepthOrBadPhotos() {
+        let view = Pose.identity
+        #expect(DepthGrid.isAligned(from: view, to: view, age: 0.3))
+        #expect(!DepthGrid.isAligned(from: view, to: view, age: 1.5))
+        #expect(!DepthGrid.isAligned(from: view, to: Pose(position: Vec3(0.5, 0, 0), rotation: .identity), age: 0.1))
+        var ring = RingCoverage(centre: Vec3(0, 0, -2))
+        var p = record(1, view)
+        for flag in [PhotoFlag.blurRisk, .trackingLimited, .outOfFocusRange] {
+            p.flags = [flag]
+            ring.add(p)
+        }
+        p.flags = []
+        p.intrinsics = Intrinsics(width: 4032, height: 3024, focal35mm: 100)
+        p.pose.rotation = Quat(axis: Vec3(0, 1, 0), radians: 0.4)
+        ring.add(p) // Mitte liegt außerhalb des 4x-Fotos
+        #expect(ring.share(band: 0) == 0)
+        p.pose = view
+        ring.add(p)
+        #expect(close(ring.share(band: 0), 1.0 / 30))
+    }
+
+    @Test func ringGuideCrossesZeroAndChangesHeight() throws {
+        var ring = RingCoverage(centre: .zero)
+        func camera(_ i: Int, height: Double = 0) -> Pose {
+            let a = Double(i * 12 + 6) * .pi / 180
+            return look(from: Vec3(cos(a), height, sin(a)), at: .zero)
+        }
+        #expect(ring.nextGap(from: camera(0))?.steps == 0)
+        for i in 0..<29 { ring.add(camera(i)) }
+        let gap = try #require(ring.nextGap(from: camera(0)))
+        #expect(gap.steps == -1 && gap.sector == 29 && gap.band == 0)
+        ring.add(camera(29))
+        #expect(ring.nextGap(from: camera(0))?.band == 1)
+        for h in [0.5, 1.5] { for i in 0..<30 { ring.add(camera(i, height: h)) } }
+        #expect(ring.nextGap(from: camera(0)) == nil)
     }
 }

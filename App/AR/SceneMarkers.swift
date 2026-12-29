@@ -161,14 +161,15 @@ enum MarkerKind: Hashable {
     }
 
     /// Kleine Kacheln auf den erkannten Flächen: rot = noch kein Foto, gelb = zu wenig, grün = gut.
-    nonisolated static func coverageMesh(_ c: SurfaceCoverage, around p: Vec3) -> CoverageMesh {
+    nonisolated static func coverageMesh(_ c: SurfaceCoverage, around p: Vec3, in ring: RingCoverage?) -> CoverageMesh {
         var out = CoverageMesh()
-        for patch in c.nearest(to: p, radius: 6, limit: 3000) {
+        let half = c.size * 0.175
+        for patch in c.nearest(to: p, radius: 6, limit: 3000, in: ring) {
             let i = patch.level.rawValue
             let n = patch.normal
             guard n.scanLength > 0.5 else { continue }
             let helper = abs(n.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0)
-            let u = n.scanCross(helper).scanUnit * 0.035, v = n.scanCross(u).scanUnit * 0.035
+            let u = n.scanCross(helper).scanUnit * half, v = n.scanCross(u).scanUnit * half
             let m = patch.point + n * 0.01
             let o = UInt32(out.positions[i].count)
             for q in [m + u + v, m - u + v, m - u - v, m + u - v] { out.positions[i].append(SIMD3(Float(q.x), Float(q.y), Float(q.z))) }
@@ -195,7 +196,10 @@ enum MarkerKind: Hashable {
             material.blending = .transparent(opacity: i == 2 ? 0.35 : 0.7)
             materials.append(material)
         }
-        guard !parts.isEmpty, let mesh = try? MeshResource.generate(from: parts) else { return }
+        guard !parts.isEmpty, let mesh = try? MeshResource.generate(from: parts) else {
+            showCoverage(nil)
+            return
+        }
         if let e = coverageEntity {
             e.model = ModelComponent(mesh: mesh, materials: materials)
         } else {

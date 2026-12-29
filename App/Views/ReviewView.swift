@@ -5,6 +5,7 @@ struct ReviewView: View {
     var project: Project
     var capture: () -> Void
     @State private var coverage: SurfaceCoverage?
+    @State private var selection: PhotoRecord?
     @State private var working = false
     @State private var status: String?
     @State private var zip: URL?
@@ -14,19 +15,20 @@ struct ReviewView: View {
     var body: some View {
         List {
             Section {
-                SceneMapView(photos: s.activePhotos, current: nil, ring: s.ring, surface: surface, interactive: true)
+                SceneMapView(photos: s.activePhotos, current: nil, ring: s.ring, surface: coverage?.mapPoints(in: s.ring) ?? [], interactive: true)
                     .frame(height: 300)
                     .listRowInsets(EdgeInsets())
                     .overlay { if s.photos.isEmpty { Text("Noch keine Fotos").foregroundStyle(.secondary) } }
                 Button("Weiter aufnehmen", systemImage: "camera.fill", action: capture).disabled(working)
             } footer: {
-                Text("Ziehen zum Drehen, zwei Finger zum Vergrößern. Grün: exakte Position, blau: geschätzt (RAW), orange: bitte prüfen.")
+                Text("Ziehen zum Drehen, zwei Finger zum Vergrößern. Grün zeigt gemessene Standorte, Blau geschätzte. Orange markierte Fotos bitte prüfen.")
             }
+            CoverageView(summary: coverage?.summary(in: s.ring) ?? .init(), ring: s.ring, current: nil)
             overview
             Section {
                 ForEach(groups, id: \.name) { LabeledContent($0.name, value: "\($0.count)") }
             } header: { Text("Bilderordner") } footer: {
-                Text("Je Ordner eine Kamera: gleiches Objektiv, gleiche Haltung, gleiche Einstellungen.")
+                Text("Ein Ordner pro Objektiv, Haltung und Einstellung. Der Export berücksichtigt unterschiedliche Bildmitten und Auflösungen.")
             }
             share
             Section("Fotos") { grid }
@@ -35,18 +37,49 @@ struct ReviewView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: s) { coverage = await DiskWriter.shared.loadCoverage(in: project.folder) }
         .onChange(of: s) { zip = nil; status = nil } // neue Fotos: altes ZIP verwerfen
+        .sheet(item: $selection) { photo in
+            NavigationStack {
+                List {
+                    Thumb(url: project.folder.appending(path: photo.thumbnail))
+                        .aspectRatio(photo.orientation == .landscape ? 4.0 / 3 : 3.0 / 4, contentMode: .fit)
+                        .frame(maxHeight: 240).clipped()
+                    Section {
+                        SceneMapView(photos: s.photos.filter { $0.segment == photo.segment }, current: photo.pose,
+                                     currentLens: photo.lens, ring: photo.segment == s.segment ? s.ring : nil,
+                                     surface: photo.segment == s.segment ? (coverage?.mapPoints(in: s.ring) ?? []) : [],
+                                     interactive: true)
+                            .frame(height: 270).listRowInsets(EdgeInsets())
+                    } footer: {
+                        Text("Weiß zeigt Standort und Blickrichtung von Foto \(photo.number). Die Flächen zeigen die gemeinsame Abdeckung des Abschnitts.")
+                    }
+                    LabeledContent("Standort", value: photo.poseIsExact ? "Gemessen" : "Geschätzt")
+                    LabeledContent(photo.lens.title, value: "\(photo.uprightIntrinsics.width) × \(photo.uprightIntrinsics.height)")
+                    LabeledContent("Ziel", value: exposure(photo.wantedTime, photo.wantedISO, photo.wantedAperture))
+                    LabeledContent("Datei", value: exposure(photo.time, photo.iso, photo.aperture))
+                    ForEach(PhotoFlag.allCases.filter { photo.flags.contains($0) }, id: \.self) {
+                        Label($0.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                }
+                .navigationTitle("Foto \(photo.number)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { selection = nil } } }
+            }
+        }
+    }
+
+    private func exposure(_ time: Double?, _ iso: Double?, _ aperture: Double?) -> String {
+        let t = time.flatMap { $0 > 0 ? Theme.shutter($0) : nil } ?? "–"
+        let i = iso.map { String(Int($0.rounded())) } ?? "–"
+        return "\(t) · ISO \(i) · \(aperture.map(Theme.aperture) ?? "–")"
     }
 
     private var overview: some View {
         Section("Übersicht") {
             LabeledContent("Fotos", value: "\(s.photos.count)")
-            if let coverage, !coverage.patches.isEmpty {
-                LabeledContent("Gut abgedeckte Fläche", value: percent(coverage.goodShare))
-            }
             if let ring = s.ring {
                 ForEach(0..<3, id: \.self) { b in
-                    LabeledContent(["Ring unten", "Ring Mitte", "Ring oben"][b],
-                                   value: "\(percent(ring.share(band: b))), größte Lücke \(Int(ring.largestGap(band: b)))°")
+                    LabeledContent("Größte Lücke " + ["unten", "mittig", "oben"][b],
+                                   value: "\(Int(ring.largestGap(band: b)))°")
                 }
             }
             ForEach(flagCounts, id: \.flag) { LabeledContent($0.flag.title, value: "\($0.count)").foregroundStyle(.orange) }
@@ -70,13 +103,16 @@ struct ReviewView: View {
     private var grid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], spacing: 4) {
             ForEach(s.photos.reversed()) { p in
-                Color.clear.aspectRatio(1, contentMode: .fit)
+                Button { selection = p } label: {
+                    Color.clear.aspectRatio(1, contentMode: .fit)
                     .overlay { Thumb(url: project.folder.appending(path: p.thumbnail)) }
                     .clipped()
                     .overlay(alignment: .bottomLeading) { Text("\(p.number)").font(.caption2.bold()).padding(3).background(.black.opacity(0.6)) }
                     .overlay { if !p.flags.isEmpty { Rectangle().stroke(.orange, lineWidth: 2) } }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(label(p))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label(p))
+                .accessibilityHint("Standort anzeigen")
             }
         }
         .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
@@ -86,8 +122,6 @@ struct ReviewView: View {
         p.flags.isEmpty ? "Foto \(p.number)" : "Foto \(p.number), bitte prüfen: " + p.flags.map(\.title).joined(separator: ", ")
     }
 
-    private func percent(_ v: Double) -> String { v.formatted(.percent.precision(.fractionLength(0))) }
-
     private struct FlagCount { var flag: PhotoFlag; var count: Int }
     private var flagCounts: [FlagCount] {
         PhotoFlag.allCases.map { f in FlagCount(flag: f, count: s.photos.count { $0.flags.contains(f) }) }.filter { $0.count > 0 }
@@ -96,13 +130,6 @@ struct ReviewView: View {
     private struct Group { var name: String; var count: Int }
     private var groups: [Group] {
         Dictionary(grouping: s.photos, by: \.group).map { Group(name: $0.key, count: $0.value.count) }.sorted { $0.name < $1.name }
-    }
-
-    private var surface: [SurfaceCoverage.Patch] {
-        guard let c = coverage else { return [] }
-        let all = Array(c.patches.values)
-        let step = max(1, all.count / 6000) // genug für die Ansicht, bleibt flüssig
-        return stride(from: 0, to: all.count, by: step).map { all[$0] }
     }
 
     private func export() {

@@ -60,7 +60,7 @@ struct CaptureView: View {
 }
 
 struct CaptureHUD: View {
-    var model: CaptureModel
+    @Bindable var model: CaptureModel
     var close: () -> Void
     @State private var options = false
 
@@ -77,7 +77,7 @@ struct CaptureHUD: View {
                 .padding(.trailing, wide ? 104 : 0)
                 .padding(.top, 8)
 
-                map.frame(width: 118, height: 118)
+                map
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(.leading, 14)
                     .padding(.bottom, wide ? 14 : 168)
@@ -105,6 +105,7 @@ struct CaptureHUD: View {
             }
         }
         .sheet(isPresented: $options) { CaptureOptions(model: model).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $model.viewingMap) { LiveMapView(model: model) }
     }
 
     // MARK: Oben
@@ -123,11 +124,12 @@ struct CaptureHUD: View {
     }
 
     private func exposure(_ r: LockRecord) -> some View {
-        let broken = model.session.photos.last?.flags.contains(.exposureDiffers) == true
+        let last = model.session.photos.last
+        let broken = last?.lens == model.lens && last?.flags.isDisjoint(with: [.exposureDiffers, .exposureUnknown]) == false
         let kelvin = Int((r.temperature / 50).rounded() * 50)
         return Pill(text: "\(Theme.shutter(r.time)) · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture)) · \(kelvin) K",
-                    symbol: broken ? "lock.open.fill" : "lock.fill", color: broken ? .orange : .white)
-            .accessibilityLabel("Feste Einstellungen: Zeit \(Theme.shutter(r.time)), ISO \(Int(r.iso.rounded())), Blende \(Theme.aperture(r.aperture)), \(kelvin) Kelvin")
+                    symbol: broken ? "lock.open.fill" : "slider.horizontal.3", color: broken ? .orange : .white)
+            .accessibilityLabel("Zielwerte für Zeit \(Theme.shutter(r.time)), ISO \(Int(r.iso.rounded())), Blende \(Theme.aperture(r.aperture)), \(kelvin) Kelvin")
     }
 
     /// Haltung und Objektiv im Vergleich zur Empfehlung.
@@ -182,19 +184,37 @@ struct CaptureHUD: View {
     // MARK: Karte
 
     private var map: some View {
-        Group {
-            if let ring = model.session.ring { RingView(ring: ring, current: model.pose) }
-            else { SceneMapView(photos: model.session.activePhotos, current: model.pose) }
+        Button { model.viewingMap = true } label: {
+            VStack(spacing: 5) {
+                if let ring = model.session.ring {
+                    RingView(ring: ring, current: model.pose).frame(width: 96, height: 96)
+                    Text(CoverageView.direction(ring, from: model.pose))
+                        .font(.caption2.weight(.semibold)).foregroundStyle(.yellow)
+                        .lineLimit(1).minimumScaleFactor(0.78)
+                } else {
+                    SceneMapView(photos: model.session.activePhotos, current: model.pose, currentLens: model.lens)
+                        .frame(width: 104, height: 96)
+                }
+                let summary = model.surfaceSummary
+                let value = summary.total > 0 ? summary.goodShare.formatted(.percent.precision(.fractionLength(0))) : "–"
+                Label("LiDAR \(value)", systemImage: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption.bold().monospacedDigit())
+                    .accessibilityLabel("Gut fotografierte Fläche \(value)")
+            }
+            .frame(width: 122)
+            .padding(8)
+            .background(.black.opacity(0.65), in: .rect(cornerRadius: 16))
+            .overlay(alignment: .topTrailing) {
+                Text("\(model.session.activePhotos.count)").font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Theme.accent, in: .capsule).foregroundStyle(.black)
+                    .offset(x: 6, y: -6)
+                    .accessibilityLabel("\(model.session.activePhotos.count) Fotos im Abschnitt")
+            }
         }
-        .padding(8)
-        .background(.black.opacity(0.5), in: .rect(cornerRadius: 16))
-        .overlay(alignment: .topTrailing) {
-            Text("\(model.session.photos.count)").font(.caption.weight(.bold).monospacedDigit())
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(Theme.accent, in: .capsule).foregroundStyle(.black)
-                .offset(x: 6, y: -6)
-                .accessibilityLabel("\(model.session.photos.count) Fotos")
-        }
+        .buttonStyle(.plain)
+        .disabled(model.phase != .live || model.busy)
+        .accessibilityHint("Abdeckung und Fotopositionen vergrößern")
     }
 
     /// Das Live-Bild kommt von der Hauptkamera. Der Rahmen zeigt ungefähr, was das 4x aufnimmt.
@@ -212,13 +232,13 @@ struct CaptureHUD: View {
         .accessibilityHidden(true)
     }
 
-    private var crosshair: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "plus").font(.title2.weight(.light)).foregroundStyle(.white.opacity(0.8)).accessibilityHidden(true)
-            if model.session.ring == nil {
-                Button("Mitte des Motivs setzen", systemImage: "scope") { model.setCentre() }
-                    .font(.subheadline.weight(.semibold)).buttonStyle(.borderedProminent).foregroundStyle(.black)
-            }
+    @ViewBuilder private var crosshair: some View {
+        Image(systemName: "plus").font(.title2.weight(.light)).foregroundStyle(.white.opacity(0.8))
+            .accessibilityHidden(true)
+        if model.session.ring == nil {
+            Button("Mitte des Motivs setzen", systemImage: "scope") { model.setCentre() }
+                .font(.subheadline.weight(.semibold)).buttonStyle(.borderedProminent).foregroundStyle(.black)
+                .offset(y: 44)
         }
     }
 
@@ -320,6 +340,10 @@ struct CaptureOptions: View {
                 Section {
                     Toggle("Abdeckung zeigen", isOn: $model.showCoverage)
                     Toggle("Fotos an ihrer Position zeigen", isOn: $model.showImages)
+                    if model.session.preset.usesRing, model.session.ring != nil {
+                        Button("Mitte neu setzen", systemImage: "scope") { model.setCentre(); dismiss() }
+                            .disabled(model.phase != .live || model.busy)
+                    }
                 } header: { Text("Anzeige im Raum") } footer: {
                     Text("Rot: noch kein Foto. Gelb: zu wenige oder alle aus derselben Richtung. Grün: gut.")
                 }
@@ -330,6 +354,7 @@ struct CaptureOptions: View {
                         LabeledContent("Fokus", value: focusText(r))
                     }
                     if model.session.mode == .raw { LabeledContent("Format", value: RawCapability.format(model.lens).title) }
+                    SaveProfileButton(session: model.session)
                     Button("Neu scharfstellen", systemImage: "scope") { model.refocus(); dismiss() }
                     Button("Neu einmessen", systemImage: "sun.max") { model.remeter(); dismiss() }
                 } header: { Text("Feste Einstellungen") } footer: {

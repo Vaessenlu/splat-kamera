@@ -9,7 +9,9 @@ Helligkeit und Weißabgleich stehen in bilder/entwicklung.json und gelten auch f
 Braucht: pip install rawpy pillow numpy   (für --tiff zusätzlich tifffile)
 """
 import argparse
+import filecmp
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -44,47 +46,80 @@ def gemeinsame_helligkeit(dateien, weiss, ziel=0.16):
     return float(np.clip(ziel / max(np.median(hell), 1e-4), 0.25, 32))
 
 
-def posen_anpassen(projekt, faktor, tiff, dng_gruppen):
-    """Kopie von export/, deren Bildgrößen, Brennweiten und Dateiendungen zu den entwickelten Bildern passen."""
+def posen_anpassen(projekt, ausgabe, bilder):
+    """Übernimmt je Foto den echten Dateinamen und die aufrechte Größe, auch bei gemischten Projekten."""
     quelle, ziel = projekt / "export", projekt / "export-angepasst"
     if not quelle.exists():
         print("Hinweis: In der App erst „Posen-Dateien erzeugen“, danach dieses Skript noch einmal starten.")
         return
-    shutil.rmtree(ziel, ignore_errors=True)
-    shutil.copytree(quelle, ziel)
 
-    def name(text):
-        if tiff:
-            for g in dng_gruppen:
-                text = "\n".join(z.replace(".jpg", ".tif") if g + "/" in z else z for z in text.split("\n"))
-        return text
+    def relativ(pfad, basis):
+        try:
+            return Path(os.path.relpath(pfad, basis)).as_posix()
+        except ValueError:  # Getrennte Laufwerke unter Windows
+            return pfad.absolute().as_posix()
 
-    for d in ziel.glob("abschnitt-*"):
+    # In paare.txt kann links ein RAW und rechts ein unverändertes Rundgang-JPG stehen.
+    namen = {alt: relativ(pfad, ausgabe) for alt, (pfad, _, _) in bilder.items()}
+    kurz = {Path(alt).name: Path(neu).name for alt, neu in namen.items()}
+
+    for original in quelle.glob("abschnitt-*"):
+        d = ziel / original.name
+        shutil.copytree(original, d, dirs_exist_ok=True)
         t = json.loads((d / "transforms.json").read_text(encoding="utf-8"))
         for f in t["frames"]:
-            g = f["file_path"].split("/")[-2]
-            if g in dng_gruppen:
-                s = faktor[g]
-                f["w"], f["h"] = round(f["w"] * s), round(f["h"] * s)
-                for k in ("fl_x", "fl_y", "cx", "cy"):
-                    f[k] = round(f[k] * s, 4)
-                f["file_path"] = name(f["file_path"])
+            alt = "/".join(f["file_path"].split("/")[-2:])
+            if alt not in bilder:
+                # Alle COLMAP-Namen relativ zu einem einzigen Bilderordner halten.
+                # Sonst können Leerzeichen im Projektpfad die Bildpaare trennen.
+                jpg = projekt / "bilder" / alt
+                kopie = ausgabe / alt
+                if jpg.is_file() and jpg.resolve() != kopie.resolve():
+                    if not jpg.resolve().is_relative_to((projekt / "bilder").resolve()) or not kopie.resolve().is_relative_to(ausgabe.resolve()):
+                        sys.exit("Ungültiger Bildpfad im Export.")
+                    kopie.parent.mkdir(parents=True, exist_ok=True)
+                    if not kopie.exists():
+                        shutil.copyfile(jpg, kopie)
+                    elif not filecmp.cmp(jpg, kopie, shallow=False):
+                        sys.exit(f"Im Ausgabeordner liegt schon ein anderes Bild: {alt}")
+                    f["file_path"] = relativ(kopie, d)
+                continue
+            pfad, breite, hoehe = bilder[alt]
+            sx, sy = breite / f["w"], hoehe / f["h"]
+            f["w"], f["h"] = breite, hoehe
+            for k, skala in zip(("fl_x", "fl_y", "cx", "cy"), (sx, sy, sx, sy)):
+                f[k] = round(f[k] * skala, 4)
+            f["file_path"] = relativ(pfad, d)
         (d / "transforms.json").write_text(json.dumps(t, indent=1), encoding="utf-8")
 
-        bilder = (d / "colmap/sparse/0/images.txt").read_text(encoding="utf-8")
-        gruppe = {z.split()[8]: z.split()[9].split("/")[0] for z in bilder.split("\n") if len(z.split()) == 10 and not z.startswith("#")}
-        zeilen = []
-        for z in (d / "colmap/sparse/0/cameras.txt").read_text(encoding="utf-8").split("\n"):
+        modell = d / "colmap/sparse/0"
+        groessen = {}
+        for z in (modell / "images.txt").read_text(encoding="utf-8").splitlines():
             w = z.split()
-            if w and not z.startswith("#") and gruppe.get(w[0]) in dng_gruppen:
-                s = faktor[gruppe[w[0]]]
-                w[2:4] = [str(round(int(v) * s)) for v in w[2:4]]
-                w[4:8] = [f"{float(v) * s:.3f}" for v in w[4:8]]
+            if len(w) == 10 and not z.startswith("#") and w[9] in bilder:
+                mass = bilder[w[9]][1:]
+                if groessen.setdefault(w[8], mass) != mass:
+                    sys.exit("Mehrere Bildgrößen für eine Kamera. Posen in der App neu erzeugen.")
+        zeilen = []
+        for z in (modell / "cameras.txt").read_text(encoding="utf-8").split("\n"):
+            w = z.split()
+            if w and w[0] in groessen:
+                breite, hoehe = groessen[w[0]]
+                sx, sy = breite / int(w[2]), hoehe / int(w[3])
+                w[2:4] = [str(breite), str(hoehe)]
+                w[4:8] = [f"{float(v) * s:.3f}" for v, s in zip(w[4:8], (sx, sy, sx, sy))]
                 z = " ".join(w)
             zeilen.append(z)
-        (d / "colmap/sparse/0/cameras.txt").write_text("\n".join(zeilen), encoding="utf-8")
-        for n in ("colmap/sparse/0/images.txt", "colmap/paare.txt", "colmap/kamerazentren.txt"):
-            (d / n).write_text(name((d / n).read_text(encoding="utf-8")), encoding="utf-8")
+        (modell / "cameras.txt").write_text("\n".join(zeilen), encoding="utf-8")
+        for datei in (modell / "images.txt", d / "colmap/paare.txt", d / "colmap/kamerazentren.txt"):
+            zeilen = datei.read_text(encoding="utf-8").split("\n")
+            datei.write_text("\n".join(" ".join(namen.get(w, w) for w in z.split(" ")) for z in zeilen), encoding="utf-8")
+        csv = d / "realityscan.csv"
+        zeilen = []
+        for z in csv.read_text(encoding="utf-8").split("\n"):
+            alt, komma, rest = z.partition(",")
+            zeilen.append(kurz.get(alt, alt) + komma + rest)
+        csv.write_text("\n".join(zeilen), encoding="utf-8")
     print("Passende Posen-Dateien:", ziel)
 
 
@@ -98,6 +133,8 @@ def main():
     p.add_argument("--neu", action="store_true", help="vorhandene Bilder überschreiben")
     a = p.parse_args()
 
+    if a.breite < 0:
+        p.error("Die Breite muss mindestens 0 sein.")
     sitzung = json.loads((a.projekt / "session.json").read_text(encoding="utf-8"))
     fotos = [f for f in sitzung["photos"] if f["file"].lower().endswith(".dng")]
     fehlt = [f["file"] for f in fotos if not (a.projekt / f["file"]).exists()]
@@ -133,19 +170,19 @@ def main():
 
     ziel.mkdir(parents=True, exist_ok=True)
     merkzettel.write_text(json.dumps({"faktor": faktor, "weiss": weiss, "breite": a.breite, "tiff": a.tiff}, indent=1), encoding="utf-8")
-    skala = {}
+    bilder = {}
     for i, f in enumerate(fotos, 1):
         aus = ziel / f["group"] / f"{f['number']:04d}{'.tif' if a.tiff else '.jpg'}"
-        with rawpy.imread(str(a.projekt / f["file"])) as raw:
-            lang = max(raw.sizes.width, raw.sizes.height)
-        s = min(1.0, a.breite / lang) if a.breite else 1.0
-        skala[f["group"]] = s
+        name = f"{f['group']}/{f['number']:04d}.jpg"
         if aus.exists() and not a.neu:
+            with Image.open(aus) as im:
+                bilder[name] = (aus, *im.size)
             continue
         aus.parent.mkdir(parents=True, exist_ok=True)
         bild = np.rot90(tonwerte(linear(a.projekt / f["file"], weiss[f["group"]]) * faktor), k=-f["clockwiseTurns"])
+        s = min(1.0, a.breite / max(bild.shape[:2])) if a.breite else 1.0
         if s < 1:
-            groesse = (round(bild.shape[1] * s), round(bild.shape[0] * s))
+            groesse = (max(1, round(bild.shape[1] * s)), max(1, round(bild.shape[0] * s)))
             bild = np.clip(np.dstack([np.asarray(Image.fromarray(k).resize(groesse, Image.LANCZOS)) for k in np.moveaxis(bild.astype(np.float32), 2, 0)]), 0, 1)
         if a.tiff:
             import tifffile
@@ -161,9 +198,10 @@ def main():
             if f.get("iso"):
                 ifd[TAG_ISO] = round(f["iso"])
             im.save(aus, quality=97, subsampling=0, exif=exif)
+        bilder[name] = (aus, bild.shape[1], bild.shape[0])
         print(f"[{i}/{len(fotos)}] {aus.relative_to(ziel)}", flush=True)
-    if a.breite or a.tiff:
-        posen_anpassen(a.projekt, skala, a.tiff, set(skala))
+    if a.breite or a.tiff or a.ausgabe:
+        posen_anpassen(a.projekt, ziel, bilder)
     print("Fertig:", ziel)
 
 
