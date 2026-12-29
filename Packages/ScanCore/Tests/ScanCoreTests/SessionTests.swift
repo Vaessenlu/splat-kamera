@@ -176,6 +176,25 @@ extension PhotoRecord {
 }
 
 extension AdvisorTests {
+    @Test func backgroundCannotCrowdOutTheObject() {
+        var c = SurfaceCoverage(preset: .object)
+        let ring = RingCoverage(preset: .object, camera: .identity, aimPoint: Vec3(0, 0, -1))
+        let wall = (0..<SurfaceCoverage.maxPatches).map { i in
+            SurfaceSample(point: Vec3(Double(i % 200) * 0.06, Double(i / 200) * 0.06, -4), normal: Vec3(0, 0, 1))
+        }
+        c.addSeen(wall)
+        #expect(c.patches.count == SurfaceCoverage.maxPatches)
+        c.reserveSpace(for: ring)
+        c.addSeen(wall, in: ring)
+        let k = Intrinsics(width: 32, height: 24, focal35mm: 24)
+        var depths = Array(repeating: Float(4), count: 32 * 24)
+        for y in 9...14 { for x in 13...18 { depths[y * 32 + x] = 1 } }
+        let grid = DepthGrid(columns: 32, rows: 24, depths: depths, intrinsics: k)
+        c.addPhoto(pose: .identity, intrinsics: k, grid: grid, gridPose: .identity, in: ring)
+        #expect(!c.patches.isEmpty && c.patches.values.allSatisfy { ring.includes($0.point) })
+        #expect(c.summary(in: ring).weak > 0)
+    }
+
     @Test func lidarTargetsTheObjectInsteadOfTheBackground() throws {
         let k = Intrinsics(width: 32, height: 24, focal35mm: 24)
         var values = [Float](repeating: 4, count: 32 * 24)

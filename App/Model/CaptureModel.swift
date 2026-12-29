@@ -146,6 +146,7 @@ import SwiftUI
         motion.start()
         if let stored, !session.activePhotos.isEmpty { coverage = stored }
         recountRing()
+        coverage.reserveSpace(for: session.ring)
         surfaceSummary = coverage.summary(in: session.ring)
         coverageReady = true
         redrawMarkers()
@@ -332,7 +333,7 @@ import SwiftUI
             } else if i.time - resumeStart > 7 { resumeIsSlow = true }
         case .live:
             if i.tracking == .relocalizing, !busy { lostPosition(i.time) }
-            else if let g = i.depth, i.tracking == .normal { coverage.addSeen(g.samples(pose: i.pose)) }
+            else if let g = i.depth, i.tracking == .normal { coverage.addSeen(g.samples(pose: i.pose), in: session.ring) }
         default: break
         }
 
@@ -561,6 +562,7 @@ import SwiftUI
         var ring = RingCoverage(preset: session.preset, camera: lastGridPose, aimPoint: target)
         ring.recount(session.activePhotos)
         session.ring = ring
+        coverage.reserveSpace(for: ring)
         markers.setCentre(ring.centre)
         markers.showCoverage(nil)
         surfaceSummary = coverage.summary(in: ring)
@@ -784,7 +786,8 @@ import SwiftUI
         session.nextNumber += 1
         session.ring?.add(p)
         if let grid, p.countsForCoverage {
-            covered[p.id] = (p.pose.position, coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose))
+            let hits = coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose, in: session.ring)
+            covered[p.id] = (p.pose.position, hits)
         }
         markers.show(p, thumbnail: folder.appending(path: p.thumbnail))
         lastShot = ProcessInfo.processInfo.systemUptime

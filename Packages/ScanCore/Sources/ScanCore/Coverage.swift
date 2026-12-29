@@ -155,8 +155,15 @@ public struct SurfaceCoverage: Sendable, Codable {
     }
 
     /// Laufend gesehene Flächen: legt Stücke an, zählt aber kein Foto.
-    public mutating func addSeen(_ samples: [SurfaceSample]) {
-        for s in samples { _ = note(s) }
+    public mutating func addSeen(_ samples: [SurfaceSample], in ring: RingCoverage? = nil) {
+        for s in samples where ring?.includes(s.point) != false { _ = note(s) }
+    }
+
+    /// Vor dem Setzen der Mitte kann der Hintergrund das feine Raster füllen.
+    /// Bei Platzmangel nur Messpunkte außerhalb des Zielbereichs freigeben.
+    public mutating func reserveSpace(for ring: RingCoverage?) {
+        guard let ring, ring.radius != nil, patches.count >= Self.maxPatches * 3 / 4 else { return }
+        patches = patches.filter { ring.includes($0.value.point) }
     }
 
     /// Ein gültiges Foto von `camera` aus.
@@ -171,11 +178,18 @@ public struct SurfaceCoverage: Sendable, Codable {
     /// Foto mit einem beliebigen Objektiv. Das Tiefenbild stammt immer von der Hauptkamera:
     /// Beim 4x zählt nur der Teil, der wirklich im Foto liegt; beim 0,5x kommen schon bekannte Flächen am Rand dazu.
     @discardableResult
-    public mutating func addPhoto(pose: Pose, intrinsics k: Intrinsics, grid: DepthGrid, gridPose: Pose) -> Set<Key> {
-        let samples = grid.samples(pose: gridPose).filter { k.contains(pose.toCamera($0.point)) }
+    public mutating func addPhoto(pose: Pose, intrinsics k: Intrinsics, grid: DepthGrid, gridPose: Pose,
+                                  in ring: RingCoverage? = nil) -> Set<Key> {
+        let samples = grid.samples(pose: gridPose).filter {
+            ring?.includes($0.point) != false && k.contains(pose.toCamera($0.point))
+        }
         var hit = touched(from: pose.position, samples: samples)
         if k.fovWidth > grid.intrinsics.fovWidth + 5 {
-            hit.formUnion(outside(pose: pose, intrinsics: k, grid: grid.intrinsics, gridPose: gridPose))
+            let extra = outside(pose: pose, intrinsics: k, grid: grid.intrinsics, gridPose: gridPose)
+            hit.formUnion(extra.filter { key in
+                guard let ring, let patch = patches[key] else { return true }
+                return ring.includes(patch.point)
+            })
         }
         count(&hit, from: pose.position)
         return hit
