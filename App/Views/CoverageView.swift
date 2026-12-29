@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Gleiche Anzeige beim Fotografieren und in der Auswertung.
 struct CoverageView: View {
-    let summary: SurfaceCoverage.Summary
+    let area: SurfaceArea
     let ring: RingCoverage?
     let current: Pose?
 
@@ -19,6 +19,28 @@ struct CoverageView: View {
     }
 
     var body: some View {
+        Section {
+            if area.total > 0 {
+                LabeledContent("Auf Fotos", value: AreaLabel.fraction(area))
+                    .font(.headline.monospacedDigit())
+                AreaBar(area: area).frame(height: 10)
+                row("Noch kein Foto", .red, area.missing)
+                row("Weitere Winkel nötig", .yellow, area.weak)
+                row("Gut fotografiert", .green, area.good)
+                if area.atLimit {
+                    Label("Karte voll. Für weitere Flächen eine neue Aufnahme starten.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.yellow)
+                }
+            } else {
+                Label("Noch keine Flächen gemessen", systemImage: "viewfinder")
+            }
+        } header: {
+            Text(ring == nil ? "Erkannte Oberfläche" : "Oberfläche am Motiv")
+        } footer: {
+            Text("LiDAR schätzt die Oberfläche im aktuellen Abschnitt. Verdeckte oder noch nicht gesehene Stellen fehlen. Gelb und Grün zählen als fotografiert. Unsichere Fotos zählen nicht.")
+            Text("Grün braucht fünf Fotos aus mindestens drei Richtungen. RAW-Standorte sind geschätzt.")
+            if ring != nil { Text("Die Auswahl am Motiv kann Teile des Hintergrunds enthalten.") }
+        }
         if let ring {
             Section {
                 HStack(spacing: 20) {
@@ -38,43 +60,44 @@ struct CoverageView: View {
                      (current == nil ? "" : " Weiß zeigt deinen Standort, Gelb die nächste Lücke."))
             }
         }
-        Section {
-            if summary.total > 0 {
-                LabeledContent("Gut fotografiert", value: summary.goodShare.formatted(.percent.precision(.fractionLength(0))))
-                    .font(.headline)
-                GeometryReader { g in
-                    HStack(spacing: 0) {
-                        Color.green.frame(width: g.size.width * summary.goodShare)
-                        Color.yellow.frame(width: g.size.width * Double(summary.weak) / Double(summary.total))
-                        Color.red
-                    }
-                }
-                .frame(height: 10)
-                .clipShape(Capsule())
-                .accessibilityHidden(true)
-                row("Genug Blickwinkel", .green, summary.good)
-                row("Weitere Ansichten nötig", .yellow, summary.weak)
-                row("Noch kein Foto", .red, summary.unseen)
-            } else {
-                Label("Noch keine Flächen gemessen", systemImage: "viewfinder")
-            }
-        } header: {
-            Text("LiDAR · gemessene Flächen")
-        } footer: {
-            if let radius = ring?.radius {
-                Text("LiDAR prüft die Flächen im Umkreis von \(radius.formatted(.number.precision(.fractionLength(1...2)))) m. Berührt das Motiv den Hintergrund, kann die Auswahl abweichen.")
-            }
-            Text("Grün braucht mindestens \(SurfaceCoverage.goodPhotos) Fotos aus unterschiedlichen Richtungen. Noch unsichtbare Seiten fehlen in der Rechnung. RAW-Standorte sind geschätzt.")
-        }
     }
 
-    private func row(_ title: String, _ color: Color, _ count: Int) -> some View {
+    private func row(_ title: String, _ color: Color, _ value: Double) -> some View {
         LabeledContent {
-            Text((Double(count) / Double(summary.total)).formatted(.percent.precision(.fractionLength(0))))
-                .monospacedDigit()
+            Text(AreaLabel.format(value)).monospacedDigit()
         } label: {
             HStack { Circle().fill(color).frame(width: 10, height: 10); Text(title) }
         }
+    }
+}
+
+enum AreaLabel {
+    private static func number(_ value: Double) -> String {
+        if value == 0 { return "0" }
+        if value < 0.005 { return "< 0,01" }
+        return value.formatted(.number.precision(.fractionLength(value < 1 ? 2 : 1)))
+    }
+    static func format(_ value: Double) -> String { number(value) + " m²" }
+    static func fraction(_ area: SurfaceArea) -> String {
+        "≈ " + number(area.photographed) + " von " + format(area.total)
+    }
+}
+
+struct AreaBar: View {
+    let area: SurfaceArea
+
+    var body: some View {
+        GeometryReader { g in
+            if area.total > 0 {
+                HStack(spacing: 0) {
+                    Color.green.frame(width: g.size.width * area.good / area.total)
+                    Color.yellow.frame(width: g.size.width * area.weak / area.total)
+                    Color.red
+                }
+            }
+        }
+        .clipShape(Capsule())
+        .accessibilityHidden(true)
     }
 }
 
@@ -93,7 +116,7 @@ struct LiveMapView: View {
                 } footer: {
                     Text("Weiß zeigt deine Kamera. Ziehen zum Drehen, mit zwei Fingern vergrößern. Die automatische Aufnahme pausiert.")
                 }
-                CoverageView(summary: model.surfaceSummary, ring: model.session.ring, current: model.pose)
+                CoverageView(area: model.surfaceArea, ring: model.session.ring, current: model.pose)
             }
             .navigationTitle("Abdeckung")
             .navigationBarTitleDisplayMode(.inline)

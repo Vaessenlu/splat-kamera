@@ -45,12 +45,23 @@ public enum RawPositionIssue: String, Sendable, Codable, Hashable {
 
     /// Beim ersten stabilen Standort mit der bis dahin weitergeführten Drehung
     /// vergleichen. Die Zeit läuft erst ab dem Neustart der Raumverfolgung.
-    /// Die Grenzen sind Richtwerte für ein ruhig gehaltenes Telefon.
-    public static func afterResume(predicted: Pose?, actual: Pose?, elapsed: Double) -> Self? {
+    /// `distance` ist der Abstand zur anvisierten Oberfläche in Metern vor der Pause.
+    /// Richtwerte für ein ruhig gehaltenes Telefon. Zwischenzeitliche Bewegung
+    /// mit Rückkehr an dieselbe Stelle bleibt ohne weitere Messung unerkannt.
+    public static func afterResume(predicted: Pose?, actual: Pose?, elapsed: Double,
+                                   distance: Double? = nil) -> Self? {
         guard let actual, valid(actual), elapsed.isFinite, elapsed >= 0 else { return .notRecovered }
         guard let predicted, valid(predicted) else { return .noMotion }
-        if (actual.position - predicted.position).scanLength > 0.18 { return .shifted }
-        if predicted.rotation.degrees(to: actual.rotation) > 12 { return .orientationMismatch }
+        // 5 % seitlicher Versatz entsprechen knapp 3° am Motiv.
+        // Ohne verlässliche Tiefe gilt vorsichtshalber die Grenze für ein nahes Motiv.
+        let tolerance: Double
+        if let distance, distance.isFinite, distance > 0 {
+            tolerance = min(0.10, max(0.02, distance * 0.05))
+        } else {
+            tolerance = 0.025
+        }
+        if (actual.position - predicted.position).scanLength > tolerance { return .shifted }
+        if predicted.rotation.degrees(to: actual.rotation) > 3 { return .orientationMismatch }
         if elapsed > 12 { return .slowRecovery }
         return nil
     }

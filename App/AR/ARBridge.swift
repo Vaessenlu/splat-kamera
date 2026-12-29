@@ -119,7 +119,7 @@ final class ARBridge: NSObject, ARSessionDelegate {
         }
         var depth: DepthGrid?
         if frame.timestamp - lastDepth > 0.3 {
-            depth = Self.depthGrid(frame, stride: 8)
+            depth = Self.depthGrid(frame, stride: 4)
             lastDepth = frame.timestamp
         }
         return FrameInfo(time: frame.timestamp, pose: Pose(frame.camera.transform), tracking: tracking,

@@ -165,7 +165,8 @@ struct CaptureHUD: View {
         let f = model.framing
         let holding: ImageOrientation = model.landscape ? .landscape : .portrait
         let ok = (f.orientation == nil || f.orientation == holding) && f.lens == model.lens
-        return Pill(text: "\(model.lens.deviceTitle) \(holding.tag) · \(Int(model.horizontalFOV.rounded()))° horizontal",
+        let view = model.phase == .live && model.lens != .wide ? " · Sucher 1x" : ""
+        return Pill(text: "\(model.lens.deviceTitle) \(holding.tag)\(view) · \(Int(model.horizontalFOV.rounded()))°",
                     symbol: ok ? "checkmark" : (model.landscape ? "rectangle" : "rectangle.portrait"), color: ok ? Theme.accent : .yellow)
     }
 
@@ -214,22 +215,33 @@ struct CaptureHUD: View {
     private var map: some View {
         Button { model.viewingMap = true } label: {
             VStack(spacing: 5) {
-                if let ring = model.session.ring {
-                    RingView(ring: ring, current: model.pose).frame(width: 96, height: 96)
-                    Text(CoverageView.direction(ring, from: model.pose))
-                        .font(.caption2.weight(.semibold)).foregroundStyle(.yellow)
-                        .lineLimit(1).minimumScaleFactor(0.78)
-                } else {
-                    SceneMapView(photos: model.session.activePhotos, current: model.pose, currentLens: model.lens)
-                        .frame(width: 104, height: 96)
+                let area = model.surfaceArea
+                HStack {
+                    Label("Auf Fotos", systemImage: "square.dashed")
+                    Spacer()
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2)
                 }
-                let summary = model.surfaceSummary
-                let value = summary.total > 0 ? summary.goodShare.formatted(.percent.precision(.fractionLength(0))) : "–"
-                Label("LiDAR \(value)", systemImage: "arrow.up.left.and.arrow.down.right")
-                    .font(.caption.bold().monospacedDigit())
-                    .accessibilityLabel("Gut fotografierte Fläche \(value)")
+                .font(.caption.weight(.medium))
+                if area.total > 0 {
+                    Text(AreaLabel.fraction(area))
+                        .font(.subheadline.bold().monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    AreaBar(area: area).frame(height: 6)
+                    if area.atLimit {
+                        Text("Karte voll").foregroundStyle(.yellow)
+                    } else if area.missing > 0 {
+                        Text(AreaLabel.format(area.missing) + " ohne Foto")
+                    } else if area.weak > 0 {
+                        Text("Weitere Winkel nötig").foregroundStyle(.yellow)
+                    } else {
+                        Text("Gesehene Flächen gut").foregroundStyle(Theme.accent)
+                    }
+                } else {
+                    Text("Warte auf LiDAR …")
+                }
             }
-            .frame(width: 122)
+            .font(.caption.monospacedDigit())
+            .frame(width: 158)
             .padding(8)
             .background(.black.opacity(0.65), in: .rect(cornerRadius: 16))
             .overlay(alignment: .topTrailing) {
@@ -263,11 +275,7 @@ struct CaptureHUD: View {
     @ViewBuilder private var crosshair: some View {
         Image(systemName: "plus").font(.title2.weight(.light)).foregroundStyle(.white.opacity(0.8))
             .accessibilityHidden(true)
-        if model.session.ring == nil {
-            Button("Mitte des Motivs setzen", systemImage: "scope") { model.setCentre() }
-                .font(.subheadline.weight(.semibold)).buttonStyle(.borderedProminent).foregroundStyle(.black)
-                .offset(y: 44)
-        }
+
     }
 
     // MARK: Bedienung
@@ -314,7 +322,13 @@ struct CaptureHUD: View {
     }
 
     private var undo: some View {
-        Button("Letztes Foto löschen", systemImage: "arrow.uturn.backward") { model.undoLast() }
+        Button("Letztes Foto löschen", systemImage: "trash") { model.confirmingDeletion = true }
+            .confirmationDialog("Letztes Foto endgültig löschen?", isPresented: $model.confirmingDeletion, titleVisibility: .visible) {
+                if let photo = model.session.activePhotos.last {
+                    Button("Foto \(photo.number) löschen", role: .destructive) { model.undoLast() }
+                }
+                Button("Abbrechen", role: .cancel) {}
+            }
             .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
             .frame(width: 50, height: 50).background(.black.opacity(0.55), in: .circle)
             .disabled(model.session.activePhotos.isEmpty || model.busy || model.phase != .live)
@@ -371,9 +385,19 @@ struct CaptureOptions: View {
                         ForEach(OverlayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
                     }.pickerStyle(.segmented)
                     Toggle("Fotos an ihrer Position zeigen", isOn: $model.showImages)
-                    if model.session.preset.usesRing, model.session.ring != nil {
-                        Button("Mitte neu setzen", systemImage: "scope") { model.setCentre(); dismiss() }
+                    if model.session.preset.usesRing {
+                        Button(model.session.ring == nil ? "Nur das Motiv markieren" : "Mitte neu setzen", systemImage: "scope") {
+                            model.setCentre()
+                            dismiss()
+                        }
+                        .disabled(model.phase != .live || model.busy)
+                        if model.session.ring != nil {
+                            Button("Alle Flächen anzeigen", systemImage: "square.dashed") {
+                                model.showAllSurfaces()
+                                dismiss()
+                            }
                             .disabled(model.phase != .live || model.busy)
+                        }
                     }
                 } header: { Text("Anzeige im Raum") } footer: {
                     Text("Rot braucht ein erstes Foto, Gelb weitere Blickwinkel. „Alle“ zeigt gut fotografierte Flächen in Grün. Die Farben erscheinen nur im Sucher.")

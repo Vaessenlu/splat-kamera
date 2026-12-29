@@ -162,7 +162,12 @@ func look(from eye: Vec3, at target: Vec3) -> Pose {
             c.addPhoto(pose: pose, intrinsics: Intrinsics(width: 4032, height: 3024, focal35mm: f), grid: g, gridPose: pose).count
         }
         let t = shot(&tele, 100), w = shot(&wide, 24), u = shot(&ultra, 13)
-        #expect(t * 6 < w && Double(u) > 1.5 * Double(w)) // nur in der Breite bekannt
+        #expect(t * 6 < w && u == w)
+        #expect(ultra.patches.values.contains { $0.photos == 0 })
+        let empty = DepthGrid(columns: 32, rows: 24, depths: Array(repeating: 0, count: 768), intrinsics: g.intrinsics)
+        let extra = ultra.addPhoto(pose: pose, intrinsics: Intrinsics(width: 4032, height: 3024, focal35mm: 13),
+                                   grid: empty, gridPose: pose)
+        #expect(extra.isEmpty)
     }
 
     @Test func removingAPhotoRestoresCoverage() {

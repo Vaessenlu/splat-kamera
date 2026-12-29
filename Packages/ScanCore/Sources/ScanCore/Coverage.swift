@@ -110,25 +110,114 @@ public struct SurfaceCoverage: Sendable, Codable {
         var normalSum = Vec3.zero
         var samples = 0
         public internal(set) var photos = 0
-        var directions: [Vec3] = []
-        public internal(set) var spread = 0.0 // größter Winkel zwischen zwei Blickrichtungen
+        var directions: [Vec3] = [] // Ältere Karten enthalten nur die ersten 16 Blickrichtungen.
+        public internal(set) var spread = 0.0
+        // Neue Karten speichern nur Verweise auf die Aufnahmeorte der gesamten Karte.
+        // Ein fester Bezugspunkt verhindert Winkeländerungen durch LiDAR-Rauschen.
+        private var origin: Vec3?
+        private var observations: [Int]?
+        private var threeViews: Bool?
 
         public var point: Vec3 { samples > 0 ? pointSum / Double(samples) : .zero }
         public var normal: Vec3 { normalSum.scanUnit }
         public var level: CoverageLevel {
             if photos == 0 { return .none }
-            return photos >= SurfaceCoverage.goodPhotos && spread >= SurfaceCoverage.goodSpread ? .good : .weak
+            guard photos >= SurfaceCoverage.goodPhotos, spread + 1e-9 >= SurfaceCoverage.goodSpread else { return .weak }
+            if let threeViews { return threeViews ? .good : .weak }
+            // Bei alten Karten nur das anerkennen, was die gespeicherten
+            // Richtungen belegen. Ein einzelner großer Winkel reicht nicht.
+            let evidence = Self.evaluate(directions)
+            return evidence.three && evidence.spread + 1e-9 >= SurfaceCoverage.goodSpread ? .good : .weak
+        }
+
+        private static let minimum = cos(SurfaceCoverage.minimumDirection * .pi / 180) + 1e-12
+        private static let halfMinimum = cos(SurfaceCoverage.minimumDirection * .pi / 360) + 1e-12
+
+        /// Aus den bisherigen Richtungen zwei suchen, die sowohl voneinander
+        /// als auch vom neuen Strahl mindestens fünf Grad entfernt sind.
+        private static func addsThird(_ ray: Vec3, to previous: [Vec3]) -> Bool {
+            guard previous.count >= 2 else { return false }
+            let candidates = previous.filter { ray.scanDot($0) <= minimum }
+            guard candidates.count >= 2, let first = candidates.first else { return false }
+            // Enges Messrauschen um einen einzigen Standort benötigt keinen Paarvergleich.
+            guard candidates.contains(where: { first.scanDot($0) <= halfMinimum }) else { return false }
+            for (i, a) in candidates.enumerated() {
+                if candidates[(i + 1)...].contains(where: { a.scanDot($0) <= minimum }) { return true }
+            }
+            return false
+        }
+
+        private static func evaluate(_ rays: [Vec3]) -> (spread: Double, three: Bool) {
+            var smallest = 1.0, three = false
+            var previous: [Vec3] = []
+            for ray in rays {
+                for d in previous { smallest = min(smallest, d.scanDot(ray)) }
+                if !three { three = addsThird(ray, to: previous) }
+                previous.append(ray)
+            }
+            return (acos(max(-1, smallest)) * 180 / .pi, three)
+        }
+
+        private func rays(_ cameras: [Vec3]) -> [Vec3] {
+            var result = directions
+            let reference = origin ?? point
+            for index in observations ?? [] where cameras.indices.contains(index) {
+                let ray = (cameras[index] - reference).scanUnit
+                if ray.scanLength > 0.5 && result.last != ray { result.append(ray) }
+            }
+            return result
+        }
+
+        fileprivate mutating func record(_ index: Int, cameras: [Vec3]) {
+            if origin == nil { origin = point }
+            if observations == nil {
+                observations = []
+                (spread, threeViews) = Self.evaluate(directions)
+            }
+            photos += 1
+            if observations?.last != index {
+                let ray = (cameras[index] - (origin ?? point)).scanUnit
+                if ray.scanLength > 0.5 {
+                    let previous = rays(cameras)
+                    var smallest = 1.0
+                    for d in previous { smallest = min(smallest, d.scanDot(ray)) }
+                    spread = max(spread, acos(max(-1, smallest)) * 180 / .pi)
+                    if threeViews != true { threeViews = Self.addsThird(ray, to: previous) }
+                }
+            }
+            observations?.append(index)
+        }
+
+        fileprivate mutating func remove(_ index: Int?, camera: Vec3, cameras: [Vec3]) {
+            guard photos > 0 else { return }
+            if let index, let i = observations?.lastIndex(of: index) {
+                observations?.remove(at: i)
+            } else {
+                // Alte Karten kennen keine Verweise. Bei unvollständiger
+                // Historie nur passende gespeicherte Richtungen entfernen.
+                guard photos > (observations?.count ?? 0) else { return }
+                let ray = (camera - (origin ?? point)).scanUnit
+                if let i = directions.indices.max(by: { directions[$0].scanDot(ray) < directions[$1].scanDot(ray) }),
+                   directions.count == photos - (observations?.count ?? 0) || directions[i].scanDot(ray) > Self.minimum {
+                    directions.remove(at: i)
+                }
+            }
+            photos -= 1
+            (spread, threeViews) = Self.evaluate(rays(cameras))
+            if photos == 0 { origin = nil }
         }
     }
 
     public static let goodPhotos = 5
     public static let goodSpread = 15.0
+    public static let minimumDirection = 5.0
     static let maxIncidence = 65.0
     static let maxPatches = 40_000
 
     public let size: Double
     public private(set) var patches: [Key: Patch] = [:]
     private var target: TargetSelection?
+    private var cameras: [Vec3]?
 
     public init(size: Double = 0.2) { self.size = size }
 
@@ -225,67 +314,33 @@ public struct SurfaceCoverage: Sendable, Codable {
     /// Liefert die getroffenen Stücke, damit sich das Foto wieder abziehen lässt.
     @discardableResult
     public mutating func addPhoto(from camera: Vec3, samples: [SurfaceSample]) -> Set<Key> {
-        var hit = touched(from: camera, samples: samples)
-        count(&hit, from: camera)
+        let hit = touched(from: camera, samples: samples)
+        count(hit, from: camera)
         return hit
     }
 
-    /// Foto mit einem beliebigen Objektiv. Das Tiefenbild stammt immer von der Hauptkamera:
-    /// Beim 4x zählt nur der Teil, der wirklich im Foto liegt; beim 0,5x kommen schon bekannte Flächen am Rand dazu.
+    /// Nur die Schnittmenge aus Foto und aktuellem Tiefenbild zählt.
+    /// Auch bei 0,5x bleiben ungemessene Ränder ohne neuen Treffer.
     @discardableResult
     public mutating func addPhoto(pose: Pose, intrinsics k: Intrinsics, grid: DepthGrid, gridPose: Pose,
                                   in ring: RingCoverage? = nil) -> Set<Key> {
         let samples = measurements(grid: grid, pose: gridPose, in: ring).filter { k.contains(pose.toCamera($0.point)) }
-        var hit = touched(from: pose.position, samples: samples)
+        let hit = touched(from: pose.position, samples: samples)
         if selection(in: ring) != nil {
             // Bei einem Objekt außerhalb des LiDAR-Bildes lassen sich Motiv
             // und Hintergrund nicht verlässlich unterscheiden.
             target?.keys.formUnion(hit)
             target?.follow(samples, from: gridPose.position)
-        } else if k.fovWidth > grid.intrinsics.fovWidth + 5 {
-            let extra = outside(pose: pose, intrinsics: k, grid: grid.intrinsics, gridPose: gridPose)
-            hit.formUnion(extra.filter { key in
-                guard let ring, let patch = patches[key] else { return true }
-                return ring.includes(patch.point)
-            })
         }
-        count(&hit, from: pose.position)
+        count(hit, from: pose.position)
         return hit
     }
 
-    /// Bekannte Stücke im Foto, aber außerhalb des Tiefenbildes; grobe Verdeckungsprüfung über ein 24x18-Raster.
-    private func outside(pose: Pose, intrinsics k: Intrinsics, grid: Intrinsics, gridPose: Pose) -> Set<Key> {
-        let g = k.scaled(toWidth: 24, height: 18)
-        var nearest = [Double](repeating: .infinity, count: 24 * 18)
-        var list: [(Key, Int, Double)] = []
-        for (key, q) in patches where (q.point - pose.position).scanLength < 8 {
-            let c = pose.toCamera(q.point)
-            guard g.contains(c), let p = g.project(c) else { continue }
-            let i = Int(p.v) * 24 + Int(p.u)
-            nearest[i] = min(nearest[i], -c.z)
-            if !grid.contains(gridPose.toCamera(q.point)), (pose.position - q.point).scanAngle(to: q.normal) <= Self.maxIncidence {
-                list.append((key, i, -c.z))
-            }
-        }
-        return Set(list.filter { $0.2 < nearest[$0.1] + 0.5 }.map(\.0))
-    }
-
-    /// Gegenstück zu `addPhoto`, wenn ein Foto gelöscht wird.
+    /// Die Originalposition identifiziert das Foto auch nach weiteren LiDAR-Messungen.
     public mutating func removePhoto(from camera: Vec3, keys: Set<Key>) {
-        for k in keys {
-            guard var p = patches[k], p.photos > 0 else { continue }
-            let dir = (camera - p.point).scanUnit
-            p.photos -= 1
-            if p.directions.count > p.photos,
-               let i = p.directions.indices.min(by: { p.directions[$0].scanAngle(to: dir) < p.directions[$1].scanAngle(to: dir) }) {
-                p.directions.remove(at: i)
-            }
-            p.spread = 0
-            for (i, a) in p.directions.enumerated() {
-                for b in p.directions[(i + 1)...] { p.spread = max(p.spread, a.scanAngle(to: b)) }
-            }
-            patches[k] = p
-        }
+        let positions = cameras ?? []
+        let index = positions.lastIndex(of: camera)
+        for k in keys { patches[k]?.remove(index, camera: camera, cameras: positions) }
     }
 
     private mutating func touched(from camera: Vec3, samples: [SurfaceSample]) -> Set<Key> {
@@ -298,15 +353,18 @@ public struct SurfaceCoverage: Sendable, Codable {
         return hit
     }
 
-    private mutating func count(_ hit: inout Set<Key>, from camera: Vec3) {
-        for k in hit {
-            guard var p = patches[k] else { continue }
-            let dir = (camera - p.point).scanUnit
-            p.photos += 1
-            for d in p.directions { p.spread = max(p.spread, d.scanAngle(to: dir)) }
-            if p.directions.count < 16 { p.directions.append(dir) }
-            patches[k] = p
+    private mutating func count(_ hit: Set<Key>, from camera: Vec3) {
+        guard !hit.isEmpty else { return }
+        if cameras == nil { cameras = [] }
+        let index: Int
+        if let existing = cameras?.lastIndex(of: camera) {
+            index = existing
+        } else {
+            index = cameras?.count ?? 0
+            cameras?.append(camera)
         }
+        let positions = cameras ?? []
+        for k in hit { patches[k]?.record(index, cameras: positions) }
     }
 
     /// Anteil gut abgedeckter Fläche (0...1).
@@ -338,7 +396,7 @@ public struct SurfaceCoverage: Sendable, Codable {
         return result
     }
 
-    private func selectedPatches(in ring: RingCoverage?) -> [Patch] {
+    func selectedPatches(in ring: RingCoverage?) -> [Patch] {
         if let target = selection(in: ring) { return target.keys.compactMap { patches[$0] } }
         return patches.values.filter { ring?.includes($0.point) != false }
     }

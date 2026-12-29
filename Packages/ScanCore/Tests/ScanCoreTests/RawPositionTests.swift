@@ -29,7 +29,7 @@ extension AdvisorTests {
         var bridge = GyroBridge(start: .identity)
         for i in 0...100 { bridge.add(rate: Vec3(0, 0, .pi / 2), time: Double(i) / 100) }
         let quarter = Quat(axis: Vec3(0, 0, 1), radians: .pi / 2)
-        var resumed = Pose(position: Vec3(0.03, 0.02, 0), rotation: quarter)
+        var resumed = Pose(position: Vec3(0.01, 0.01, 0), rotation: quarter)
         func check(_ age: Double = 1) -> RawPositionIssue? {
             RawPositionIssue.afterResume(predicted: bridge.pose, actual: resumed, elapsed: age)
         }
@@ -46,6 +46,34 @@ extension AdvisorTests {
         #expect(check() != nil)
         #expect(RawPositionIssue.afterResume(predicted: nil, actual: .identity, elapsed: 1) == .noMotion)
         #expect(RawPositionIssue.afterResume(predicted: .identity, actual: nil, elapsed: 1) == .notRecovered)
+    }
+
+    @Test func rawReturnWithoutDepthUsesNearLimit() {
+        let shifted = Pose(position: Vec3(0.03, 0, 0), rotation: .identity)
+        #expect(RawPositionIssue.afterResume(predicted: .identity, actual: shifted, elapsed: 1) == .shifted)
+        let slight = Pose(position: .zero, rotation: Quat(axis: Vec3(0, 1, 0), radians: 2 * .pi / 180))
+        #expect(RawPositionIssue.afterResume(predicted: .identity, actual: slight, elapsed: 1) == nil)
+        let mismatch = Pose(position: .zero, rotation: Quat(axis: Vec3(0, 1, 0), radians: 4 * .pi / 180))
+        #expect(RawPositionIssue.afterResume(predicted: .identity, actual: mismatch, elapsed: 1) == .orientationMismatch)
+    }
+
+    @Test func rawReturnDependsOnSubjectDistance() {
+        func check(_ metres: Double, shift: Double) -> RawPositionIssue? {
+            let actual = Pose(position: Vec3(0, shift, 0), rotation: .identity)
+            return RawPositionIssue.afterResume(predicted: .identity, actual: actual, elapsed: 1, distance: metres)
+        }
+        #expect(check(0.2, shift: 0.019) == nil)
+        #expect(check(0.2, shift: 0.021) == .shifted)
+        #expect(check(0.5, shift: 0.024) == nil)
+        #expect(check(0.5, shift: 0.026) == .shifted)
+        #expect(check(1, shift: 0.049) == nil)
+        #expect(check(1, shift: 0.051) == .shifted)
+        #expect(check(4, shift: 0.099) == nil)
+        #expect(check(4, shift: 0.101) == .shifted)
+        for invalid in [0.0, -1, .nan, .infinity] {
+            #expect(check(invalid, shift: 0.024) == nil)
+            #expect(check(invalid, shift: 0.026) == .shifted)
+        }
     }
 
     @Test func rawWarningPreservesPhotoAndReopensGap() throws {

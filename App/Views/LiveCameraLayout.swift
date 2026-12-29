@@ -79,7 +79,7 @@ struct SettingsPane<Controls: View>: View {
         .toolbar {
             if settings.reference == nil || preview.warning {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Vorschau neu messen", systemImage: "arrow.clockwise") {
+                    Button(settings.reference == nil ? "Vorschau neu messen" : "Profil erneut anwenden", systemImage: "arrow.clockwise") {
                         preview.show(settings, restart: true)
                     }
                 }

@@ -6,6 +6,7 @@ struct ReviewView: View {
     var capture: () -> Void
     private let report: ProjectReview
     @State private var coverage: SurfaceCoverage?
+    @State private var area = SurfaceArea()
     @State private var selection: PhotoRecord?
     @State private var working = false
     @State private var warningsOnly = false
@@ -23,6 +24,9 @@ struct ReviewView: View {
     var body: some View {
         List {
             overview
+            if !report.active.isEmpty {
+                CoverageView(area: area, ring: report.ring, current: nil)
+            }
             nextSteps
             if !report.active.isEmpty {
                 Section {
@@ -33,7 +37,6 @@ struct ReviewView: View {
                 } header: { Text("Standorte · Abschnitt \(s.segment)") } footer: {
                     Text("Ziehen zum Drehen, zwei Finger zum Vergrößern. Grün zeigt gemessene Standorte, Blau geschätzte. Orange markierte Fotos bitte prüfen.")
                 }
-                CoverageView(summary: coverage?.summary(in: report.ring) ?? .init(), ring: report.ring, current: nil)
             }
             if !s.photos.isEmpty {
                 Section {
@@ -54,8 +57,11 @@ struct ReviewView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: s) {
             coverage = nil
+            area = SurfaceArea()
             let loaded = await DiskWriter.shared.loadCoverage(in: project.folder)
-            if !Task.isCancelled { coverage = loaded }
+            let ring = report.ring
+            let estimate = await Task.detached { loaded?.area(in: ring) ?? .init() }.value
+            if !Task.isCancelled { coverage = loaded; area = estimate }
         }
         .onChange(of: s) { zip = nil; status = nil; warningsOnly = false } // neue Fotos: altes ZIP verwerfen
         .sheet(item: $selection) { photo in
@@ -187,9 +193,7 @@ struct ReviewView: View {
     }
 
     @ViewBuilder private var nextGap: some View {
-        if s.preset.usesRing && report.ring == nil {
-            Label("Mitte des Motivs setzen, um fehlende Richtungen zu sehen.", systemImage: "scope")
-        } else if let gap = report.gap {
+        if let gap = report.gap {
             VStack(alignment: .leading, spacing: 6) {
                 Label(["Unterer Ring", "Mittlerer Ring", "Oberer Ring"][gap.band], systemImage: "circle.dashed")
                     .font(.headline).foregroundStyle(.yellow)
@@ -211,10 +215,10 @@ struct ReviewView: View {
                     }
                 }
             }
-        } else if let summary = coverage?.summary(in: report.ring), summary.total > 0 {
-            if summary.unseen > 0 {
+        } else if area.total > 0 {
+            if area.missing > 0 {
                 Label("Zuerst die rot markierten Flächen fotografieren.", systemImage: "viewfinder")
-            } else if summary.weak > 0 {
+            } else if area.weak > 0 {
                 Label("Gelbe Flächen von weiteren Seiten fotografieren.", systemImage: "viewfinder")
             } else {
                 Label("Gemessene Flächen gut erfasst. Verdeckte Seiten prüfen.", systemImage: "checkmark.circle")

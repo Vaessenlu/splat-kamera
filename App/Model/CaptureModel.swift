@@ -31,10 +31,11 @@ import SwiftUI
     private(set) var pose = Pose.identity
     private(set) var turns = 0
     private(set) var coverage = SurfaceCoverage()
-    private(set) var surfaceSummary = SurfaceCoverage.Summary()
+    private(set) var surfaceArea = SurfaceArea()
     private(set) var mapSurface: [SurfaceCoverage.Patch] = []
     private(set) var editor: SettingsPreview?
     var viewingOptions = false
+    var confirmingDeletion = false
     var viewingMap = false {
         didSet { mapSurface = viewingMap ? coverage.mapPoints(in: session.ring) : [] }
     }
@@ -52,7 +53,7 @@ import SwiftUI
     var series = false
     /// Rundgang löst von selbst aus, sobald Abstand und Ruhe stimmen.
     var autoShoot = false
-    var overlayMode = OverlayMode.gaps {
+    var overlayMode = OverlayMode.all {
         didSet { updateOverlay() }
     }
     private(set) var hasVisibleSurface = false
@@ -158,7 +159,7 @@ import SwiftUI
         if let stored, !session.activePhotos.isEmpty { coverage = stored }
         recountRing()
         coverage.reserveSpace(for: session.ring)
-        surfaceSummary = coverage.summary(in: session.ring)
+        surfaceArea = coverage.area(in: session.ring)
         coverageReady = true
         redrawMarkers()
         if session.lock(lens) == nil {
@@ -253,7 +254,7 @@ import SwiftUI
         } else {
             session.ring = nil
             coverage = SurfaceCoverage(preset: session.preset)
-            surfaceSummary = .init()
+            surfaceArea = .init()
             markers.clear()
             runFresh()
         }
@@ -301,7 +302,7 @@ import SwiftUI
         session.segment += 1
         session.ring = nil
         coverage = SurfaceCoverage(preset: session.preset)
-        surfaceSummary = .init()
+        surfaceArea = .init()
         unanchored = []
         pendingGrid = nil
         motion.endBridge()
@@ -380,7 +381,8 @@ import SwiftUI
     /// Erst nach der Rückkehr zur Raumkarte dürfen RAW-Bilder eine Lücke schließen.
     private func confirmRawPositions() {
         let issue = RawPositionIssue.afterResume(predicted: motion.recentBridge?.pose, actual: lastInfo?.pose,
-                                                  elapsed: (lastInfo?.time ?? resumeStart) - resumeStart)
+                                                  elapsed: (lastInfo?.time ?? resumeStart) - resumeStart,
+                                                  distance: pendingGrid?.0.aimPoint.map { -$0.z })
         var warning: PhotoRecord?
         for (index, original) in unanchored.enumerated() {
             guard let i = session.photos.lastIndex(where: { $0.id == original.id }) else { continue }
@@ -415,8 +417,7 @@ import SwiftUI
     }
 
     private func updateOverlay() {
-        guard phase == .live, overlayMode != .off, let grid = alignedGrid, let info = lastInfo,
-              !session.preset.usesRing || session.ring != nil else { clearOverlay(); return }
+        guard phase == .live, overlayMode != .off, let grid = alignedGrid, let info = lastInfo else { clearOverlay(); return }
         let tiles = coverage.tiles(grid: grid, pose: lastGridPose, camera: info.pose, in: session.ring, mode: overlayMode)
         hasVisibleSurface = !tiles.isEmpty
         markers.showCoverage(tiles.isEmpty ? nil : SceneMarkers.coverageMesh(tiles))
@@ -445,10 +446,10 @@ import SwiftUI
             Task {
                 defer { meshBusy = false }
                 let (summary, points) = await Task.detached(priority: .utility) {
-                    (c.summary(in: ring), map ? c.mapPoints(in: ring) : nil)
+                    (c.area(in: ring), map ? c.mapPoints(in: ring) : nil)
                 }.value
                 guard !closed, segment == session.segment, ring?.centre == session.ring?.centre else { return }
-                surfaceSummary = summary
+                surfaceArea = summary
                 if viewingMap, let points { mapSurface = points }
             }
         }
@@ -711,6 +712,16 @@ import SwiftUI
         return lastGrid
     }
 
+    func showAllSurfaces() {
+        guard phase == .live, !busy else { return }
+        session.ring = nil
+        markers.setCentre(nil)
+        surfaceArea = coverage.area(in: nil)
+        lastMesh = 0
+        updateOverlay()
+        Task { await save() }
+    }
+
     func setCentre() {
         guard phase == .live, !busy, let grid = alignedGrid, let target = grid.aimPoint else {
             say("LiDAR erkennt die Mitte noch nicht. Ruhig auf das Motiv zielen.", .warning)
@@ -726,7 +737,7 @@ import SwiftUI
         coverage.reserveSpace(for: ring)
         markers.setCentre(ring.centre)
         updateOverlay()
-        surfaceSummary = coverage.summary(in: ring)
+        surfaceArea = coverage.area(in: ring)
         lastMesh = 0
         say("Mitte gesetzt. Rot braucht Fotos, Gelb weitere Blickwinkel.", .good)
         Task { await save() }
@@ -752,7 +763,7 @@ import SwiftUI
     }
 
     func shutter() {
-        guard !viewingMap, !viewingOptions else { return }
+        guard !viewingMap, !viewingOptions, !confirmingDeletion else { return }
         switch phase {
         case .live:
             guard tracking == .normal else { say("Erst Position finden lassen", .warning); return }
@@ -808,7 +819,7 @@ import SwiftUI
         let frame = try await arSession.captureHighResolutionFrame(using: settings)
         // Maßgeblich ist die Pose des gelieferten Bildes, nicht die beim Tippen.
         let shotPose = Pose(frame.camera.transform)
-        let own = ARBridge.depthGrid(frame, stride: 8)
+        let own = ARBridge.depthGrid(frame, stride: 4)
         let fallback = DepthGrid.isAligned(from: before.pose, to: shotPose, age: frame.timestamp - before.time) ? before.grid : nil
         let shotDepth = (own ?? fallback)?.summary ?? depth
         let t = shotPose.uprightClockwiseTurns ?? turns

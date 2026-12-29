@@ -156,3 +156,76 @@ extension AdvisorTests {
         }
     }
 }
+
+extension AdvisorTests {
+    private func view(_ angle: Double) -> Vec3 {
+        let a = angle * .pi / 180
+        return Vec3(sin(a), 0, cos(a))
+    }
+
+    private var spot: [SurfaceSample] { [SurfaceSample(point: .zero, normal: Vec3(0, 0, 1))] }
+
+    @Test func threeDistinctViewsAndFivePhotosAreRequired() {
+        var c = SurfaceCoverage()
+        for angle in [0.0, 0, 1.2, 20, 21, 19.5] { c.addPhoto(from: view(angle), samples: spot) }
+        #expect(c.summary(in: nil).weak == 1)
+        let keys = c.addPhoto(from: view(10), samples: spot)
+        #expect(c.summary(in: nil).good == 1)
+        c.removePhoto(from: view(10), keys: keys)
+        #expect(c.summary(in: nil).weak == 1)
+        var simple = SurfaceCoverage()
+        for angle in [0.0, 6, 12, 14, 14] { simple.addPhoto(from: view(angle), samples: spot) }
+        #expect(simple.goodShare == 0)
+        var few = SurfaceCoverage()
+        for angle in [0.0, 7, 15, 20] { few.addPhoto(from: view(angle), samples: spot) }
+        #expect(few.goodShare == 0)
+    }
+
+    @Test func lateViewsSurviveDuplicatesAndUndo() throws {
+        var c = SurfaceCoverage()
+        for i in 0..<32 { c.addPhoto(from: view(Double(i % 4) * 0.1), samples: spot) }
+        let edge = c.addPhoto(from: view(22), samples: spot)
+        let middle = c.addPhoto(from: view(11), samples: spot)
+        let duplicate = c.addPhoto(from: view(11), samples: spot)
+        #expect(c.goodShare == 1)
+        let data = try PropertyListEncoder().encode(c)
+        c = try PropertyListDecoder().decode(SurfaceCoverage.self, from: data)
+        c.removePhoto(from: view(11), keys: duplicate)
+        #expect(c.goodShare == 1)
+        c.removePhoto(from: view(22), keys: edge)
+        #expect(c.goodShare == 0)
+        #expect(close(c.patches.values.first!.spread, 11))
+        c.removePhoto(from: view(11), keys: middle)
+        #expect(c.goodShare == 0 && c.patches.values.first?.photos == 32)
+        #expect(close(c.patches.values.first!.spread, 0.3))
+    }
+
+    @Test func repeatedCameraAndChangingMeasuredSurfaceStayOneView() {
+        var c = SurfaceCoverage()
+        let front = Vec3(0, 0, 0.45)
+        for i in 0..<8 {
+            let surface = SurfaceSample(point: Vec3(Double(i) * 0.027, 0, 0), normal: Vec3(0, 0, 1))
+            c.addPhoto(from: front, samples: [surface])
+        }
+        c.addPhoto(from: view(25), samples: spot)
+        #expect(c.goodShare == 0)
+    }
+
+    @Test func legacyViewsRequireEvidenceOfThreeDirections() throws {
+        struct OldPatch: Encodable {
+            let pointSum = Vec3.zero
+            let normalSum = Vec3(0, 0, 1)
+            let samples = 1
+            let photos = 23
+            let spread = 22.0
+            let directions: [Vec3]
+        }
+        func read(_ angles: [Double]) throws -> SurfaceCoverage.Patch {
+            let saved = try PropertyListEncoder().encode(OldPatch(directions: angles.map(view)))
+            return try PropertyListDecoder().decode(SurfaceCoverage.Patch.self, from: saved)
+        }
+        #expect(try read([0, 0, 0, 22]).level == .weak)
+        #expect(try read([0, 10, 22]).level == .good)
+        #expect(try read([0, 5, 10]).level == .weak)
+    }
+}
