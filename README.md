@@ -48,6 +48,20 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
 
    Für 16-Bit-TIFF zusätzlich `pip install tifffile` und dann `python werkzeuge/entwickeln.py <Projektordner> --tiff`. Mit `--breite 4032` die lange Bildseite begrenzen. Die angepassten Posen stehen unter `export-angepasst/`. Bei einem separaten Bildordner mit `--ausgabe` werden auch die Rundgang-JPGs dorthin kopiert. Die DNGs bleiben unverändert.
 
+## Vorgaben anpassen
+
+- Unter **Neue Aufnahme → Deine Kamera** Aufnahmeart und Objektiv auswählen. Die Empfehlung darunter bleibt als Orientierung sichtbar. Im Rundgang steht nur die Hauptkamera zur Verfügung. 0,5x oder Tele wechselt zu RAW.
+- **Kamerawerte anpassen** öffnet die Einstellungen für das gewählte Objektiv. ISO, Verschlusszeit, Farbtemperatur, Tönung und Fokus einzeln einstellen. Eine feste Blende wird nur angezeigt. Bei verstellbarer Blende bietet die App den vom Gerät gemeldeten Bereich an.
+- Werte ohne eigene Vorgabe stammen aus dem Profil oder der Lichtmessung. Vor dem Start kann jedes Objektiv separat angepasst werden. **Zurücksetzen → Übernehmen** holt seine Vorgaben zurück. Das gespeicherte Profil bleibt unverändert.
+- Auch beim Einmessen und während der Aufnahme unter **Mehr** kannst du die Werte anpassen. Bei RAW prüft die Kamera sie beim nächsten Foto. Falls das Gerät eine Kombination ablehnt oder die Datei andere Werte enthält, zeigt die App einen Hinweis.
+- Bei einer laufenden Serie möglichst bei einem Objektiv und einer Einstellung bleiben. Ändert sich nach einem Foto ein Wert, entsteht für weitere Fotos dieses Objektivs ein neuer Bilderordner. Die bisherigen Dateien bleiben erhalten.
+
+## Nach der Aufnahme
+
+Beim Schließen einer neuen Aufnahme mit Fotos öffnet sich die Auswertung. Dort stehen die Anzahl der RAW- und JPG-Dateien, die gemeldeten Auflösungen und die verwendeten Objektive. Die Karte und die Vorschläge zum Nachholen beziehen sich auf den aktuellen Abschnitt. Ein Tipp auf eine Fotonummer zeigt das Bild und seinen Standort.
+
+Für den Bildimport am PC den ganzen Projektordner übertragen. RAW mit dem obigen Befehl ohne `--tiff` in voller Auflösung als JPG entwickeln. Bei reinen Rundgängen entfällt dieser Schritt. Zum Import die Bilder aus `bilder/` verwenden. Die Dateien in `vorschau/` sind verkleinert. Die LiDAR-Karte dient der Aufnahmehilfe. Ein fertiges 3D-Modell entsteht erst am PC.
+
 ## Abdeckung prüfen
 
 - Bei Objekt, Fahrzeug und Person die Mitte mit dem Fadenkreuz anpeilen und setzen. Die App schätzt die Mitte hinter der gemessenen Oberfläche. Sie folgt den zusammenhängenden Flächen beim Umrunden und grenzt Boden, Nachbarobjekte und Wände anhand der Tiefe ab. Langsam gehen und das Motiv im Bild behalten. Bei Spiegelungen, Berührungen oder einer falschen Auswahl unter **Mehr → Mitte neu setzen** erneut zielen. Das aktiviert die Auswahl auch für ältere Projekte.

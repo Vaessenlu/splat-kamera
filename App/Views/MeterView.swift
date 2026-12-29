@@ -16,7 +16,10 @@ struct MeterView: View {
                 Spacer()
             }
             Spacer()
-            card
+            ViewThatFits(in: .vertical) {
+                card.fixedSize(horizontal: false, vertical: true)
+                ScrollView { card }
+            }
         }
         .padding(14)
         .onAppear { light = model.session.light }
@@ -28,12 +31,13 @@ struct MeterView: View {
                 Text(model.meteringGrey ? "Graukarte ruhig in der Bildmitte halten" : "Langsam über das ganze Motiv schwenken").font(.headline)
                 ProgressView(value: p)
             } else if let r = model.lock, model.applied != nil {
-                Label("Zielwerte übernommen", systemImage: "slider.horizontal.3").font(.headline).foregroundStyle(Theme.accent)
+                Label("Belichtung eingestellt", systemImage: "slider.horizontal.3").font(.headline).foregroundStyle(Theme.accent)
                 Text("\(Theme.shutter(r.time)) · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture)) · \(Int(r.temperature.rounded())) K")
                     .font(.title3.weight(.semibold).monospacedDigit())
                 ForEach(model.meterNotes, id: \.self) {
                     Label(Theme.note($0), systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.yellow)
                 }
+                CurrentCameraButton(model: model)
                 HStack {
                     Button("Noch einmal") { model.remeter() }.buttonStyle(.bordered)
                     Button("Graukarte") { model.measure(light: light, greyCard: true) }.buttonStyle(.bordered)
@@ -47,6 +51,7 @@ struct MeterView: View {
                 Text("Licht einmessen").font(.headline)
                 Text("Tippe auf „Einmessen“ und schwenke fünf Sekunden über das Motiv. Die App speichert die Werte und prüft die Belichtung nach jedem Foto.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                CurrentCameraButton(model: model)
                 Picker("Licht", selection: $light) { ForEach(LightKind.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
                 Button { model.measure(light: light, greyCard: false) } label: { Text("Einmessen").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large).foregroundStyle(.black).disabled(model.busy)

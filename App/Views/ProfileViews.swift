@@ -89,7 +89,7 @@ struct ProfileSection: View {
             }
         } footer: {
             if profile != nil {
-                Text("Nur bei gleichem Licht verwenden. Das Motiv bestimmt die Hinweise. Das Profil legt Objektiv und Aufnahmeart fest.")
+                Text("Bei gleichem Licht verwenden. Unter „Deine Kamera“ kannst du die Vorgaben für diese Aufnahme ändern.")
                 Text(keepFocus ? "Nur bei gleichem Abstand übernehmen. Ohne gespeicherten Fokus stellt die App beim ersten Foto scharf." : "Die App stellt beim ersten Foto je Objektiv neu scharf.")
             }
         }
@@ -103,7 +103,7 @@ private struct ProfileValues: View {
     let lock: LockRecord?
 
     var body: some View {
-        LabeledContent("Start mit", value: "\(RawCapability.title(mode, lens: lens)) · \(lens.deviceTitle)")
+        LabeledContent("Profilvorgabe", value: "\(RawCapability.title(mode, lens: lens)) · \(lens.deviceTitle)")
         if let r = lock {
             Text("\(Theme.shutter(r.time)) s · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture))")
                 .monospacedDigit()

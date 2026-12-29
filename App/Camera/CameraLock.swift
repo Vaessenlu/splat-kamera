@@ -217,13 +217,51 @@ enum CameraLock {
                                         isoTarget: lens.isoTarget,
                                         limits: limits(d.activeFormat, maxTime: lens == .wide ? 1.0 / 60 : 1.0 / 50),
                                         spreadEV: spreadEV)
+        let rgb = balance(on: d, temperature: temperature, tint: tint)
+        return (LockRecord(time: plan.time, iso: plan.iso, aperture: fNumber,
+                           redGain: rgb.0, greenGain: rgb.1, blueGain: rgb.2,
+                           temperature: temperature, tint: tint, generation: (previous?.generation ?? 0) + 1), plan.notes)
+    }
+
+    private static func balance(on d: AVCaptureDevice, temperature: Double, tint: Double) -> (Double, Double, Double) {
         let g = d.deviceWhiteBalanceGains(for: .init(temperature: Float(temperature), tint: Float(tint)))
         let m = Double(d.maxWhiteBalanceGain)
         // Nur das Verhältnis der Kanäle zählt: gemeinsam anheben, nicht einzeln abschneiden.
         let low = Double(min(g.redGain, g.greenGain, g.blueGain))
         func c(_ v: Float) -> Double { min(max(low > 0 ? Double(v) / low : Double(v), 1), m) }
-        return (LockRecord(time: plan.time, iso: plan.iso, aperture: fNumber,
-                           redGain: c(g.redGain), greenGain: c(g.greenGain), blueGain: c(g.blueGain),
-                           temperature: temperature, tint: tint, generation: (previous?.generation ?? 0) + 1), plan.notes)
+        return (c(g.redGain), c(g.greenGain), c(g.blueGain))
+    }
+
+    /// Die Werte des aktuell verfügbaren Formats sind die erste Grenze.
+    /// Beim Auslösen wird die konkrete Kombination nochmals am Gerät geprüft.
+    static func manualLimits(_ lens: Lens) -> ManualLimits? {
+        #if targetEnvironment(simulator)
+        return ManualLimits(iso: 32...2000, time: 0.000125...1, aperture: 1.8...1.8, canFocus: true, canBalance: true)
+        #else
+        guard let d = lens.device else { return nil }
+        let f = d.activeFormat
+        let minTime = f.minExposureDuration.seconds, maxTime = f.maxExposureDuration.seconds
+        guard f.minISO > 0, f.maxISO >= f.minISO, f.maxISO.isFinite,
+              minTime > 0, maxTime >= minTime, maxTime.isFinite else { return nil }
+        let a = Self.aperture(range: f)
+        let fixed = Double(d.lensAperture)
+        let range = a.lowerBound > 0 ? a : max(0, fixed)...max(0, fixed)
+        return ManualLimits(iso: Double(f.minISO)...Double(f.maxISO), time: minTime...maxTime, aperture: range,
+                            canFocus: d.isLockingFocusWithCustomLensPositionSupported,
+                            canBalance: d.isLockingWhiteBalanceWithCustomDeviceGainsSupported)
+        #endif
+    }
+
+    static func adjusted(_ base: LockRecord, for lens: Lens, with edits: ManualAdjustments) throws -> LockRecord {
+        if edits.isEmpty { return base }
+        guard let limits = manualLimits(lens), let device = lens.device else { throw CameraError.noDevice(lens) }
+        var result = edits.applying(to: base, limits: limits)
+        if result.temperature != base.temperature || result.tint != base.tint {
+            let rgb = balance(on: device, temperature: result.temperature, tint: result.tint)
+            result.redGain = rgb.0
+            result.greenGain = rgb.1
+            result.blueGain = rgb.2
+        }
+        return result
     }
 }

@@ -33,6 +33,7 @@ import SwiftUI
     private(set) var coverage = SurfaceCoverage()
     private(set) var surfaceSummary = SurfaceCoverage.Summary()
     private(set) var mapSurface: [SurfaceCoverage.Patch] = []
+    var viewingOptions = false
     var viewingMap = false {
         didSet { mapSurface = viewingMap ? coverage.mapPoints(in: session.ring) : [] }
     }
@@ -444,7 +445,7 @@ import SwiftUI
                 if viewingMap, let points { mapSurface = points }
             }
         }
-        if autoShoot, !viewingMap, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
+        if autoShoot, !viewingMap, !viewingOptions, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
             if blurNow(time: l.time) > Blur.allowed(for: sensor) { advice.hint = Hint("Kurz stehen bleiben", .good) }
             else if i.time - lastShot > 0.7 { shutter() }
         }
@@ -551,20 +552,24 @@ import SwiftUI
             // Die Graukarte liefert nur die Farbe; die Helligkeit bleibt, wenn sie schon gemessen ist.
             let product = greyCard ? (session.sceneExposure ?? measured) : measured
             let spread = greyCard ? (session.contrastEV ?? 0) : meter.spreadEV
-            session.sceneExposure = product
-            session.contrastEV = spread
+            var prepared = session
+            prepared.sceneExposure = product
+            prepared.contrastEV = spread
             for l in Lens.available {
-                let old = session.lock(l)
-                let used = session.photos.contains { $0.lens == l }
+                let old = session.reference(l)
                 var (r, notes) = try CameraLock.plan(lens: l, product: product, light: light, spreadEV: spread, temperature: k, tint: t, previous: old)
                 r.lensPosition = old?.lensPosition
                 r.focusDistance = old?.focusDistance
-                if let old, !used { r.generation = old.generation }
-                session.setLock(r, for: l)
-                if l == lens { meterNotes = notes }
+                prepared.setReference(r, for: l)
+                let edits = prepared.adjustments(l)
+                prepared.setAdjustedLock(try CameraLock.adjusted(r, for: l, with: edits), for: l)
+                if l == lens { meterNotes = edits.isEmpty ? notes : [] }
             }
+            session = prepared
             await save()
-            if let r = lock { applied = try await raw.apply(r) }
+            guard let r = lock else { throw CameraError.setup }
+            applied = nil
+            applied = try await raw.apply(r)
         }
     }
 
@@ -582,6 +587,35 @@ import SwiftUI
 
     // MARK: Einstellungen während der Aufnahme
 
+    /// Nur das aktuelle Objektiv ändern. Die ursprünglichen Mess- oder
+    /// Profilwerte bleiben als Vorgabe erhalten, auch nach erneutem Öffnen.
+    func adjust(_ edits: ManualAdjustments) {
+        guard phase == .live || phase == .metering, !busy else { return }
+        let chosen = lens
+        run { [self] in
+            guard let base = session.reference(chosen) else {
+                session.remember(edits, for: chosen)
+                await save()
+                say("Deine Werte werden beim Einmessen übernommen.", .info)
+                return
+            }
+            let updated = try CameraLock.adjusted(base, for: chosen, with: edits)
+            session.remember(edits, for: chosen)
+            session.setAdjustedLock(updated, for: chosen)
+            meterNotes = []
+            applied = nil
+            await save()
+            if phase == .metering {
+                applied = try await raw.apply(updated)
+            } else if phase == .live {
+                if chosen == .wide { await lockAR() }
+                if session.mode == .raw {
+                    say("Zielwerte gespeichert. Die Kamera prüft sie beim nächsten RAW-Foto.", .info)
+                }
+            }
+        }
+    }
+
     func setMode(_ m: CaptureMode) {
         guard phase == .live, !busy else { return }
         session.mode = m
@@ -598,13 +632,24 @@ import SwiftUI
 
     /// Beim nächsten Foto neu scharfstellen.
     func refocus() {
-        guard var r = lock, !busy else { return }
-        r.lensPosition = nil
-        r.focusDistance = nil
-        if session.photos.contains(where: { $0.lens == lens }) { r.generation += 1 }
+        guard lock != nil, !busy else { return }
+        var edits = session.adjustments(lens)
+        edits.lensPosition = nil
+        edits.refocus = true
+        adjust(edits)
+    }
+
+    /// Autofokus ist eine einmalige Aktion. Spätere Änderungen, etwa an ISO,
+    /// dürfen denselben Fokus nicht unbemerkt erneut auslösen.
+    private func adoptFocus(_ r: LockRecord, for lens: Lens) {
+        var edits = session.adjustments(lens)
+        var base = session.reference(lens) ?? r
+        base.lensPosition = r.lensPosition
+        base.focusDistance = r.focusDistance
+        session.setReference(base, for: lens)
+        edits.refocus = false
+        session.remember(edits, for: lens)
         session.setLock(r, for: lens)
-        say("Beim nächsten Foto wird neu scharfgestellt", .info)
-        if phase == .live { Task { await lockAR() } }
     }
 
     private var alignedGrid: DepthGrid? {
@@ -654,7 +699,7 @@ import SwiftUI
     }
 
     func shutter() {
-        guard !viewingMap else { return }
+        guard !viewingMap, !viewingOptions else { return }
         switch phase {
         case .live:
             guard tracking == .normal else { say("Erst Position finden lassen", .warning); return }
@@ -699,7 +744,7 @@ import SwiftUI
         if r.lensPosition == nil {
             r.lensPosition = try await CameraLock.focusOnce(d)
             r.focusDistance = depth?.median
-            session.setLock(r, for: .wide)
+            adoptFocus(r, for: .wide)
             applied = try await CameraLock.apply(r, to: d, plainFallback: true)
         }
         if applied == nil { applied = try await CameraLock.apply(r, to: d, plainFallback: true) }
@@ -788,7 +833,7 @@ import SwiftUI
             if r.lensPosition == nil {
                 r.lensPosition = try await raw.focusOnce()
                 r.focusDistance = depth?.median
-                session.setLock(r, for: lens)
+                adoptFocus(r, for: lens)
                 a = try await raw.apply(r)
             }
             applied = a

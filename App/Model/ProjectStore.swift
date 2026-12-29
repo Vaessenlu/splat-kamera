@@ -109,7 +109,7 @@ actor DiskWriter {
         }.sorted { $0.session.created > $1.session.created }
     }
 
-    func create(name: String, preset: Preset, light: LightKind, profile: CameraProfile? = nil, keepFocus: Bool = false) throws -> Project {
+    func create(name: String, preset: Preset, light: LightKind, profile: CameraProfile? = nil, keepFocus: Bool = false, setup: CaptureSetup) throws -> Project {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmed.isEmpty ? preset.title : trimmed
         let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
@@ -120,7 +120,7 @@ actor DiskWriter {
             folder = Self.root.appending(path: "\(stamp)-\(safe)-\(n)")
             n += 1
         }
-        let s: ScanSession
+        var s: ScanSession
         if let profile {
             guard let fresh = profile.newSession(name: title, preset: preset, device: DeviceInfo.model, system: DeviceInfo.system, keepFocus: keepFocus),
                   Lens.available.contains(fresh.activeLens), Lens.available.allSatisfy({ fresh.lock($0) != nil })
@@ -128,6 +128,12 @@ actor DiskWriter {
             s = fresh
         } else {
             s = ScanSession(name: title, preset: preset, light: light, device: DeviceInfo.model, system: DeviceInfo.system)
+        }
+        guard Lens.available.contains(setup.activeLens) else { throw CameraError.noDevice(setup.activeLens) }
+        s.applySetup(setup)
+        for l in Lens.available where setup.isEdited(l) {
+            guard let base = s.reference(l) else { continue } // ohne Profil erst nach dem Einmessen
+            s.setAdjustedLock(try CameraLock.adjusted(base, for: l, with: s.adjustments(l)), for: l)
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try SessionCoding.encode(s).write(to: folder.appending(path: Project.sessionFile), options: .atomic)

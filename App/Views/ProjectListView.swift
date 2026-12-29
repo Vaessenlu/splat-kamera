@@ -4,12 +4,14 @@ import SwiftUI
 struct ProjectListView: View {
     @Environment(ProjectStore.self) private var store
     @State private var creating = false
+    @State private var path: [UUID] = []
+    @State private var showReview: UUID?
     @State private var capturing: Project?
     @State private var deleting: Project?
 
     var body: some View {
         @Bindable var store = store
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 ForEach(store.projects) { p in
                     NavigationLink(value: p.id) { ProjectRow(project: p) }
@@ -21,7 +23,7 @@ struct ProjectListView: View {
                     ContentUnavailableView {
                         Label("Noch keine Aufnahme", systemImage: "camera.viewfinder")
                     } description: {
-                        Text("Wähle dein Motiv. Objektiv, Belichtung, Weißabgleich und Fokus stellt die App selbst ein und hält sie fest.")
+                        Text("Wähle dein Motiv. Du kannst den Vorschlag übernehmen oder Objektiv und Kamerawerte selbst einstellen.")
                     } actions: {
                         Button("Neue Aufnahme") { creating = true }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                     }
@@ -40,14 +42,23 @@ struct ProjectListView: View {
                 }
             }
             .sheet(isPresented: $creating) {
-                NewProjectView { capturing = $0 }
+                NewProjectView { project in
+                    showReview = project.id
+                    capturing = project
+                }
             }
             .confirmationDialog("Projekt mit allen Fotos löschen?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Endgültig löschen", role: .destructive) { if let d = deleting { store.delete(d) } }
             }
             .alert("Fehler", isPresented: .init(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {} message: { Text(store.message ?? "") }
         }
-        .fullScreenCover(item: $capturing) { CaptureView(project: $0) }
+        .fullScreenCover(item: $capturing, onDismiss: {
+            guard let id = showReview else { return }
+            showReview = nil
+            if store.projects.contains(where: { $0.id == id && !$0.session.photos.isEmpty }), path.last != id {
+                path = [id]
+            }
+        }) { CaptureView(project: $0) }
         .onAppear { store.reload() }
     }
 }
@@ -96,7 +107,45 @@ struct NewProjectView: View {
     @State private var light = LightKind.lamps
     @State private var profileID: UUID?
     @State private var keepFocus = false
+    @State private var setup = CaptureSetup(preset: .room)
     private var profile: CameraProfile? { store.profiles.first { $0.id == profileID } }
+
+    private var reference: LockRecord? {
+        guard var value = profile?.lock(setup.activeLens) else { return nil }
+        if !keepFocus { value.lensPosition = nil; value.focusDistance = nil }
+        return value
+    }
+
+    private var cameraChoice: some View {
+        Section {
+            Picker("Aufnahmeart", selection: $setup.mode) {
+                Text("Rundgang").tag(CaptureMode.walk)
+                Text("RAW").tag(CaptureMode.raw)
+            }.pickerStyle(.segmented)
+            Picker("Objektiv", selection: Binding(get: { setup.activeLens }, set: { setup.select($0) })) {
+                ForEach(Lens.available) { l in Text(l.deviceTitle).tag(l) }
+            }.pickerStyle(.segmented)
+            CameraAdjustmentsButton(lens: setup.activeLens, base: reference, initial: setup.current) { setup.set($0) }
+            if let base = reference, let limits = CameraLock.manualLimits(setup.activeLens) {
+                let r = setup.current.applying(to: base, limits: limits)
+                Text("\(Theme.shutter(r.time)) · ISO \(Int(r.iso.rounded())) · \(Theme.aperture(r.aperture)) · \(Int(r.temperature.rounded())) K")
+                    .font(.subheadline.monospacedDigit())
+            }
+            let changed = Lens.available.filter { setup.isEdited($0) }
+            if !changed.isEmpty {
+                Text("Eigene Werte für " + changed.map(\.deviceTitle).joined(separator: ", ")).font(.footnote).foregroundStyle(Theme.accent)
+            }
+        } header: {
+            Text("Deine Kamera")
+        } footer: {
+            if setup.mode == .walk {
+                Text("Rundgang nutzt 1x. Bei einem anderen Objektiv wechselt die App zu RAW.")
+            } else {
+                Text("\(RawCapability.title(.raw, lens: setup.activeLens)) als Ziel. Die Datei wird nach dem Foto geprüft.")
+            }
+            Text(profile == nil ? "Werte ohne eigene Vorgabe werden vor dem ersten Foto eingemessen." : "Die Änderungen gelten nur für diese Aufnahme.")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -107,7 +156,15 @@ struct NewProjectView: View {
                 Section("Was nimmst du auf?") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
                         ForEach(Preset.allCases) { p in
-                            Button { preset = p; light = p.defaultLight } label: {
+                            Button {
+                                guard preset != p else { return }
+                                preset = p
+                                light = p.defaultLight
+                                if profile == nil {
+                                    setup.mode = p.defaultMode
+                                    setup.select(p.defaultLens)
+                                }
+                            } label: {
                                 VStack(spacing: 6) {
                                     Image(systemName: p.symbol).font(.title2).frame(height: 28)
                                     Text(p.title).font(.caption.weight(.medium)).multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
@@ -123,7 +180,8 @@ struct NewProjectView: View {
                     }
                     .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
                 }
-                Section("Empfehlung") {
+                cameraChoice
+                Section("Empfehlung für \(preset.title)") {
                     let f = Advisor.framing(preset: preset, depth: nil)
                     LabeledContent("Objektiv", value: f.lens.deviceTitle)
                     LabeledContent("Haltung", value: f.orientation?.title ?? "entlang des Motivs")
@@ -144,6 +202,7 @@ struct NewProjectView: View {
                     ForEach(Preset.checklist, id: \.self) { Label($0, systemImage: "checkmark").font(.callout) }
                 }
             }
+            .onChange(of: profileID) { setup = CaptureSetup(preset: preset, profile: profile) }
             .navigationTitle("Neue Aufnahme")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -151,7 +210,7 @@ struct NewProjectView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Starten") {
                         do {
-                            let p = try store.create(name: name, preset: preset, light: light, profile: profile, keepFocus: keepFocus)
+                            let p = try store.create(name: name, preset: preset, light: light, profile: profile, keepFocus: keepFocus, setup: setup)
                             dismiss()
                             start(p)
                         } catch { store.message = error.localizedDescription; dismiss() }

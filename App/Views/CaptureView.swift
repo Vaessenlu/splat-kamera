@@ -62,7 +62,6 @@ struct CaptureView: View {
 struct CaptureHUD: View {
     @Bindable var model: CaptureModel
     var close: () -> Void
-    @State private var options = false
 
     var body: some View {
         GeometryReader { g in
@@ -104,7 +103,7 @@ struct CaptureHUD: View {
                 if case .failed(let text) = model.phase { failure(text) }
             }
         }
-        .sheet(isPresented: $options) { CaptureOptions(model: model).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $model.viewingOptions) { CaptureOptions(model: model).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $model.viewingMap) { LiveMapView(model: model) }
     }
 
@@ -322,7 +321,7 @@ struct CaptureHUD: View {
     }
 
     private var more: some View {
-        Button("Mehr", systemImage: "slider.horizontal.3") { options = true }
+        Button("Mehr", systemImage: "slider.horizontal.3") { model.viewingOptions = true }
             .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
             .frame(width: 50, height: 50).background(.black.opacity(0.55), in: .circle)
     }
@@ -386,11 +385,13 @@ struct CaptureOptions: View {
                         LabeledContent("Fokus", value: focusText(r))
                     }
                     if model.session.mode == .raw { LabeledContent("Format", value: RawCapability.format(model.lens).title) }
+                    CurrentCameraButton(model: model)
                     SaveProfileButton(session: model.session)
                     Button("Neu scharfstellen", systemImage: "scope") { model.refocus(); dismiss() }
                     Button("Neu einmessen", systemImage: "sun.max") { model.remeter(); dismiss() }
                 } header: { Text("Feste Einstellungen") } footer: {
-                    Text("Neu einmessen nur, wenn sich das Licht geändert hat. Danach beginnt ein eigener Bilderordner, damit sich die Serien nicht mischen.")
+                    Text("Änderungen gelten für das gewählte Objektiv. Frühere Fotos behalten ihre Werte. Neue Einstellungen bekommen einen eigenen Bilderordner.")
+                    if let toast = model.toast { Text(toast.text).foregroundStyle(Theme.color(toast.level)) }
                 }
                 .disabled(model.phase != .live || model.busy)
                 Section("Tipp für \(model.session.preset.title)") { Text(model.session.preset.guide).font(.callout) }

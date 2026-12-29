@@ -172,6 +172,8 @@ public struct ScanSession: Sendable, Codable, Hashable, Identifiable {
     /// Szenenhelligkeit aus dem Einmessen (Zeit x ISO / Blende²); nil = noch nicht eingemessen.
     public var sceneExposure: Double?
     public var contrastEV: Double?
+    var manualOverrides: [String: ManualAdjustments]?
+    var referenceLocks: [String: LockRecord]?
     public var locks: [String: LockRecord] // Schlüssel: Lens.rawValue
     public var segment: Int
     public var nextNumber: Int
