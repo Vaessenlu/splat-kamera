@@ -39,7 +39,7 @@ struct CaptureView: View {
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
-    private var ready: Bool { model.canShoot && !closing }
+    private var ready: Bool { model.canPressShutter && !closing }
 
     private var showsAR: Bool {
         switch model.phase {
@@ -76,28 +76,34 @@ struct CaptureHUD: View {
                 .padding(.trailing, wide ? 104 : 0)
                 .padding(.top, 8)
 
-                map
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 14)
-                    .padding(.bottom, wide ? 14 : 168)
-
                 if model.phase == .live, model.session.mode == .raw, model.lens == .tele { teleFrame }
                 if model.session.preset.usesRing, model.phase == .live { crosshair }
                 if model.phase == .resuming { resumeCard.padding(.top, model.captureResult == nil ? 0 : 44) }
 
                 if wide {
-                    HStack(spacing: 14) {
-                        Spacer()
-                        VStack { Spacer(); lenses }.padding(.bottom, 14)
+                    HStack(spacing: 12) {
+                        if model.phase == .resuming && model.resumeIsSlow {
+                            Spacer()
+                        } else {
+                            HStack(alignment: .bottom, spacing: 12) {
+                                map
+                                Spacer(minLength: 0)
+                                controls
+                            }
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .padding(.bottom, 14)
+                        }
                         VStack(spacing: 20) { gallery; shutter; more }
                     }
-                    .padding(.trailing, 14)
+                    .padding(.horizontal, 14)
                 } else {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 10) {
                         Spacer()
-                        lenses
+                        map.frame(maxWidth: .infinity, alignment: .leading)
+                        controls
                         HStack { gallery.frame(maxWidth: .infinity); shutter; more.frame(maxWidth: .infinity) }
                     }
+                    .padding(.horizontal, 14)
                     .padding(.bottom, 14)
                 }
                 if case .failed(let text) = model.phase { failure(text) }
@@ -178,7 +184,11 @@ struct CaptureHUD: View {
 
     @ViewBuilder private var hintArea: some View {
         if let step = model.captureStep {
-            banner(step, .info)
+            if model.automaticMode && model.session.mode == .raw {
+                banner("Ruhig halten, bis der Sucher zurück ist", .info, detail: step)
+            } else {
+                banner(model.autoShoot ? "Auto · \(step)" : step, .info)
+            }
         } else {
             if let result = model.captureResult { banner(result.text, result.level) }
             if let t = model.toast { banner(t.text, t.level) }
@@ -189,14 +199,21 @@ struct CaptureHUD: View {
     @ViewBuilder private var guidance: some View {
         switch model.phase {
         case .live:
-            if model.captureResult?.level != .problem {
+            if model.autoShoot {
+                banner("Auto · \(model.advice.hint.text)", model.advice.hint.level, progress: model.advice.progress)
+            } else if model.automaticMode {
+                banner(model.autoPaused ? "Automatik pausiert" : "Auf „Start“ tippen und langsam gehen", .info)
+            } else if model.captureResult?.level != .problem {
                 banner(model.advice.hint.text, model.advice.hint.level, progress: model.advice.progress)
             }
-            if let t = framingHint { banner(t, .warning) }
-            if model.focusWarning { banner("Motiv außerhalb des festen Schärfebereichs – unter „Mehr“ neu scharfstellen", .warning) }
+            if model.focusWarning {
+                banner("Motiv außerhalb des festen Schärfebereichs – unter „Mehr“ neu scharfstellen", .warning)
+            } else if model.toast == nil, !model.autoShoot, let t = framingHint {
+                banner(t, .warning)
+            }
         case .starting: banner("Umgebung wird erfasst – Telefon langsam bewegen", .info)
         case .handover: banner("Ruhig halten – RAW-Kamera startet", .info)
-        case .station: banner(model.series ? "Serie: weitere Fotos auslösen, dann „Weiter“" : "Ruhig halten", .good)
+        case .station: banner(model.series ? "Weitere Fotos auslösen, dann „Weiter“" : "Noch kurz ruhig halten", .good)
         default: EmptyView()
         }
     }
@@ -209,13 +226,14 @@ struct CaptureHUD: View {
         return "\(f.lens.deviceTitle) empfohlen – \(f.reason)"
     }
 
-    private func banner(_ text: String, _ level: HintLevel, progress: Double? = nil) -> some View {
+    private func banner(_ text: String, _ level: HintLevel, progress: Double? = nil, detail: String? = nil) -> some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: Theme.symbol(level))
                 Text(text).multilineTextAlignment(.leading)
             }
             .font(.subheadline.weight(.semibold))
+            if let detail { Text(detail).font(.caption).multilineTextAlignment(.center) }
             if let progress { ProgressView(value: min(max(progress, 0), 1)).tint(Theme.color(level)) }
         }
         .foregroundStyle(Theme.color(level))
@@ -297,9 +315,29 @@ struct CaptureHUD: View {
 
     // MARK: Bedienung
 
+    private var controls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { lenses; triggerPicker }
+            VStack(spacing: 6) { lenses; triggerPicker }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .disabled(model.busy)
+    }
+
+    private var triggerPicker: some View {
+        HStack(spacing: 2) {
+            chip("Auto", on: model.automaticMode) { model.automaticMode = true }
+            chip("Einzelbild", on: !model.automaticMode) { model.automaticMode = false }
+        }
+        .padding(3)
+        .background(.black.opacity(0.7), in: .capsule)
+        .overlay { Capsule().strokeBorder(.white.opacity(0.45)) }
+        .disabled(model.phase != .live)
+    }
+
     private var lenses: some View {
         HStack(spacing: 6) {
-            if model.phase == .station {
+            if model.phase == .station && model.series {
                 Button("Weiter", systemImage: "arrow.right") { model.leaveStation() }
                     .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(model.busy)
             } else if model.session.requires48, model.selectableLenses.count == 1 {
@@ -316,7 +354,7 @@ struct CaptureHUD: View {
                 }
             }
         }
-        .disabled(model.phase != .live && model.phase != .station)
+        .disabled(model.autoShoot || (model.phase != .live && model.phase != .station))
     }
 
     private func chip(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -331,18 +369,34 @@ struct CaptureHUD: View {
     }
 
     private var shutter: some View {
-        let ready = model.canShoot
+        let ready = model.canPressShutter
+        let running = model.autoShoot
+        let title = running ? "Pause" : (model.autoPaused ? "Weiter" : "Start")
+        let automatic = model.automaticMode
+        let fill = running ? Color.orange : (automatic || model.advice.shouldShoot ? Theme.accent : .white)
         return Button { model.shutter() } label: {
             ZStack {
                 Circle().stroke(.white, lineWidth: 4).frame(width: 76, height: 76)
-                Circle().fill(model.advice.shouldShoot && model.phase == .live ? Theme.accent : .white).frame(width: 62, height: 62)
-                if model.busy { ProgressView().tint(.black) }
+                Circle().fill(fill).frame(width: 62, height: 62)
+                // Auch beim Speichern bleibt die Pausentaste sichtbar und erreichbar.
+                if model.busy && !running {
+                    ProgressView().tint(.black)
+                } else {
+                    VStack(spacing: 2) {
+                        Image(systemName: automatic ? (running ? "pause.fill" : "play.fill") : "camera.fill")
+                            .font(.system(size: 17, weight: .bold))
+                        Text(automatic ? title : "Foto").font(.caption.bold())
+                            .lineLimit(1).minimumScaleFactor(0.65).frame(width: 50)
+                    }
+                    .foregroundStyle(.black)
+                }
             }
+            .contentShape(Circle())
             .opacity(ready || model.isTakingPhoto ? 1 : 0.4)
         }
         .buttonStyle(.plain)
-        .disabled(!ready || model.busy)
-        .accessibilityLabel("Auslösen")
+        .disabled(!ready)
+        .accessibilityLabel(automatic ? "Automatische Aufnahme · \(title)" : "Foto aufnehmen")
     }
 
     private var gallery: some View {
@@ -396,10 +450,25 @@ struct CaptureOptions: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Auslösen") {
-                    if model.session.mode == .walk { Toggle("Automatisch auslösen, sobald du kurz stehst", isOn: $model.autoShoot) }
-                    else { Toggle("Serie: mehrere RAW-Fotos je Stelle", isOn: $model.series) }
+                Section {
+                    Picker("Auslösen", selection: $model.automaticMode) {
+                        Text("Auto").tag(true)
+                        Text("Einzelbild").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    if model.session.mode == .raw {
+                        Toggle("Serie am selben Standort", isOn: $model.series)
+                    }
+                } header: { Text("Auslösen") } footer: {
+                    if model.automaticMode {
+                        Text("Im Sucher auf „Start“ oder „Weiter“ tippen. Langsam gehen und beim Foto ruhig halten. Mit „Pause“ anhalten.")
+                    } else if model.session.mode == .raw && model.series {
+                        Text("Jedes Foto selbst auslösen. Nach der Serie auf „Weiter“ tippen.")
+                    } else {
+                        Text("Einmal tippen für ein Foto.")
+                    }
                 }
+                .disabled(model.phase != .live || model.busy)
                 Section {
                     Picker("Flächen im Sucher", selection: $model.overlayMode) {
                         ForEach(OverlayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }

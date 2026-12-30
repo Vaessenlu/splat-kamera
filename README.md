@@ -7,6 +7,15 @@ iPhone-App zum Fotografieren für Gaussian Splatting. Für iPhone 18 Pro Max und
 - **Nur 48 MP** ist bei jeder neuen Aufnahme eingeschaltet, auch bei **Scan ergänzen**. Auf dem 15 Pro Max kommt dafür nur die Hauptkamera (1x) infrage. Die App prüft vorab die verfügbaren Objektive und nach dem Foto die von iOS gemeldete RAW-Größe. Ob 48 MP und feste Werte zusammen möglich sind, muss auf dem Gerät getestet werden.
 - **Sagt, was zu tun ist:** Objektiv, quer oder hochkant, wie weit bis zum nächsten Foto, zu weit weg, nur gedreht, Motiv außerhalb der Schärfe.
 
+## Automatisch fotografieren
+
+**Auto** ist im Sucher vorgewählt, auch bei **RAW 48 MP**. Die Kamera wartet auf **Start**. Das erste Foto entsteht, sobald der Standort erkannt ist und die Kamera ruhig genug ist. Bei einem fortgesetzten Projekt zählt der Abstand zum letzten Bild des Abschnitts.
+
+- Langsam um das Motiv gehen. Die Zentimeteranzeige richtet sich nach Entfernung, Objektiv und Bewegungsrichtung. Ziel sind etwa 80 % Überlappung. Drehen am selben Ort und bloßes Warten lösen kein weiteres Bild aus.
+- Bei **Kurz ruhig halten** kurz stehen bleiben. Beim RAW-Foto bis zur Rückkehr des Suchers warten. Die Ortung pausiert für jedes Bild. Wer zu schnell weitergeht, riskiert Lücken und unsichere Fotopositionen. Ohne fertige Raumkarte kann ein Foto bei stabiler Ortung trotzdem gespeichert werden.
+- **Pause** hält die Automatik an. Bereits ausgelöste Bilder werden fertig gespeichert. Die Lautstärketasten bedienen dieselbe Funktion. Nach Galerie, Karte, Einstellungen oder App-Wechsel mit **Weiter** fortsetzen.
+- **Einzelbild** erlaubt jederzeit ein Foto von Hand. Für mehrere RAW-Fotos am selben Standort unter **Mehr** die Serie wählen. Die Automatik ist dann aus.
+
 ## Volle Auflösung
 
 Mit **Nur 48 MP** zählen ausschließlich DNGs mit mindestens 48 Millionen Pixeln zur Serie. Zu kleine oder unklare Dateien bleiben im Projekt unter `Abweichungen/`. Sie erhalten keine Bildnummer und gehen weder in die Abdeckung noch in den Export der Kamerapositionen ein. Das Projekt-ZIP enthält auch diese Originale. Es wird nichts hochgerechnet. Bei älteren Projekten gilt die Vorgabe beim Fortsetzen für neue Bilder. Die bisherigen Fotos bleiben unverändert.
@@ -32,7 +41,7 @@ Wer kleinere Bilder ausdrücklich zulassen möchte, kann **Nur 48 MP** vor Proje
 | Bild | JPG, 12 MP | DNG, bis 48 MP |
 | Objektiv | nur 1x | 0,5x, 1x, 4x oder 5x je Gerät |
 | Position | von ARKit je Foto gemessen | geschätzt (letzter Stand + Lagesensor) |
-| Tempo | durchgehend, auf Wunsch automatisch | Raumverfolgung pausiert je Foto kurz |
+| Auslösen | automatisch oder einzeln | automatisch oder einzeln, Ortung pausiert je Foto |
 | Geeignet für | Hallen, Außenbereiche, Personen, viele Fotos | Räume, Objekte, Fahrzeuge, Details, Scans ergänzen |
 
 Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, keine 48 MP und kein anderes Objektiv frei.
@@ -55,7 +64,7 @@ Grund für die Trennung: ARKit liefert die Raumposition, gibt aber kein RAW, kei
 1. Beim ersten Mal unter **Einstellungen → Kameratest** prüfen lassen, welches RAW-Format auf diesem Gerät die festen Werte einhält.
 2. **Neue Aufnahme** öffnen und das Motiv wählen. Bei gleichem Licht ein gespeichertes Umgebungsprofil wählen. Den Fokus nur bei gleichem Abstand übernehmen.
 3. Ohne Profil das Licht wählen und fünf Sekunden über das Motiv schwenken. Beim ersten Bild stellt die App scharf. Unter **Mehr → Umgebungsprofil speichern** einen Namen vergeben. Die Profile liegen getrennt von den Fotos auf dem Gerät.
-4. Einmal mit dem Knopf, einer Lautstärke-Taste oder der Kamerasteuerung auslösen und ruhig halten. Die Speicherbestätigung und die Rückkehr des Suchers abwarten.
+4. Unter **Auto** einmal **Start** drücken und den Hinweisen im Sucher folgen. Für einzelne Fotos **Einzelbild** wählen. Die Speicherbestätigung und die Rückkehr des Suchers abwarten.
 5. In der Auswertung **Posen-Dateien erzeugen** und den Projektordner kopieren (USB oder „Dateien“ → „Auf meinem iPhone“ → „Splat-Kamera“).
 6. Am PC die DNGs einheitlich entwickeln:
 

@@ -28,8 +28,16 @@ import SwiftUI
     private(set) var captureResult: Hint?
     private var captureLog: [String] = []
     var isTakingPhoto: Bool { captureStep != nil }
-    var canShoot: Bool {
-        guard !busy, !closed, editor == nil, !viewingMap, !viewingGallery, !viewingOptions, !confirmingDeletion else { return false }
+    var canPressShutter: Bool {
+        (autoShoot && canUseShutter) || canShoot
+    }
+
+    private var canUseShutter: Bool {
+        inForeground && !closed && editor == nil && !viewingMap && !viewingGallery && !viewingOptions && !confirmingDeletion
+    }
+
+    private var canShoot: Bool {
+        guard canUseShutter && !busy else { return false }
         if phase == .station { return true }
         return phase == .live && (tracking == .normal || session.mode == .raw)
     }
@@ -43,11 +51,14 @@ import SwiftUI
     private(set) var surfaceArea = SurfaceArea()
     private(set) var mapSurface: [SurfaceCoverage.Patch] = []
     private(set) var editor: SettingsPreview?
-    var viewingGallery = false
-    var viewingOptions = false
+    var viewingGallery = false { didSet { if viewingGallery { automatic.pause() } } }
+    var viewingOptions = false { didSet { if viewingOptions { automatic.pause() } } }
     var confirmingDeletion = false
     var viewingMap = false {
-        didSet { mapSurface = viewingMap ? coverage.mapPoints(in: session.ring) : [] }
+        didSet {
+            if viewingMap { automatic.pause() }
+            mapSurface = viewingMap ? coverage.mapPoints(in: session.ring) : []
+        }
     }
     private(set) var toast: Hint?
     private(set) var meterProgress: Double?
@@ -60,9 +71,21 @@ import SwiftUI
     private(set) var focusWarning = false
 
     /// Mehrere RAW-Fotos an einer Stelle, ohne nach jedem Foto zu ARKit zurückzukehren.
-    var series = false
-    /// Rundgang löst von selbst aus, sobald Abstand und Ruhe stimmen.
-    var autoShoot = false
+    var series = false {
+        didSet { if series { automaticMode = false } }
+    }
+    // Auto ist vorgewählt. Erst der bewusste Druck auf Start gibt Fotos frei.
+    var automaticMode = true {
+        didSet {
+            if automaticMode != oldValue { automatic.reset() }
+            if automaticMode && series { series = false }
+        }
+    }
+    private var automatic = AutomaticCapture()
+    private var inForeground = true
+    var autoShoot: Bool { automatic.running }
+    var autoPaused: Bool { automatic.paused }
+
     var overlayMode = OverlayMode.all {
         didSet { updateOverlay() }
     }
@@ -90,7 +113,6 @@ import SwiftUI
     @ObservationIgnored private var speed = 0.0
     @ObservationIgnored private var lastUI: TimeInterval = 0
     @ObservationIgnored private var lastMesh: TimeInterval = 0
-    @ObservationIgnored private var lastShot: TimeInterval = 0
     @ObservationIgnored private var meshBusy = false
 
     // Wiederaufnahme von ARKit nach einem RAW-Foto
@@ -132,7 +154,10 @@ import SwiftUI
         markers = SceneMarkers(arView)
         bridge = ARBridge(onFrame: { [weak self] in self?.handle($0) },
                           onAnchors: { [weak self] in self?.handleAnchors($0) },
-                          onFailure: { [weak self] in self?.phase = .failed($0) })
+                          onFailure: { [weak self] in
+                              self?.automatic.pause()
+                              self?.phase = .failed($0)
+                          })
         arSession.delegate = bridge
     }
 
@@ -205,6 +230,7 @@ import SwiftUI
     func close() async {
         guard !closed else { return }
         closed = true
+        automatic.pause()
         redraw?.cancel()
         // Ein bereits angenommener Auslöser muss bis zur Dateisicherung laufen.
         if !isTakingPhoto { work?.cancel() }
@@ -230,6 +256,8 @@ import SwiftUI
 
     /// App geht in den Hintergrund: iOS kann sie dort jederzeit beenden.
     func resignActive() {
+        inForeground = false
+        automatic.pause()
         guard !closed else { return }
         let app = UIApplication.shared
         var id = UIBackgroundTaskIdentifier.invalid
@@ -321,6 +349,7 @@ import SwiftUI
 
     /// ARKit kennt seine Position nicht mehr, z. B. nach einem Anruf: Hinweis und Ausweg anbieten.
     private func lostPosition(_ time: TimeInterval) {
+        automatic.pause()
         phase = .resuming
         resumeIsSlow = false
         resumeExpected = nil
@@ -349,6 +378,7 @@ import SwiftUI
 
     /// Neues Koordinatensystem, wenn die alte Position nicht wiedergefunden wird.
     func newSegment() {
+        automatic.reset()
         session.segment += 1
         session.ring = nil
         coverage = SurfaceCoverage(preset: session.preset)
@@ -437,6 +467,11 @@ import SwiftUI
         for (index, original) in unanchored.enumerated() {
             guard let i = session.photos.lastIndex(where: { $0.id == original.id }) else { continue }
             var photo = original.checkedPosition(issue)
+            // Bei einem Ortsversatz erst ab der wiedergefundenen Position
+            // weiterzählen. Ein Kartensprung ist kein Schritt des Fotografen.
+            if index == 0, photo.rawPositionIssue != nil, let recovered = lastInfo?.pose {
+                automatic.saved(at: recovered)
+            }
             photo.overlap = session.photos[i].overlap
             session.photos[i] = photo
             if index == 0, let (grid, gridPose) = pendingGrid { countSurface(photo, grid: grid, gridPose: gridPose) }
@@ -487,7 +522,7 @@ import SwiftUI
             advice = StepAdvice(hint: Hint("Position wird gesucht", .warning), step: advice.step, progress: 0, shouldShoot: false)
         } else if case .limited(let text) = i.tracking {
             advice = StepAdvice(hint: Hint(text, .warning), step: advice.step, progress: 0, shouldShoot: false)
-        } else {
+        } else if !autoShoot {
             advice = Advisor.next(preset: session.preset, pose: i.pose, shots: session.activePhotos.filter(\.countsForCoverage).map(\.pose), depth: depth, sensor: sensor)
         }
         if !meshBusy, i.time - lastMesh > 1 {
@@ -505,10 +540,33 @@ import SwiftUI
                 if viewingMap, let points { mapSurface = points }
             }
         }
-        if autoShoot, !viewingMap, !viewingGallery, !viewingOptions, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
-            if blurNow(time: l.time) > Blur.allowed(for: sensor) { advice.hint = Hint("Kurz stehen bleiben", .good) }
-            else if i.time - lastShot > 0.7 { shutter() }
+        guard autoShoot, !busy, !closed, inForeground else { return }
+        guard let sample = automaticSample(i) else {
+            automatic.pause()
+            say("Automatik pausiert. Bitte Licht neu einmessen.", .warning)
+            return
         }
+        let next = automatic.next(sample)
+        if i.tracking == .normal { advice = next }
+        guard next.shouldShoot else { return }
+        guard canShoot else { automatic.waitForNewSample(); return }
+        let space = DeviceInfo.freeGigabytes
+        guard space == 0 || space >= 0.5 else {
+            automatic.pause()
+            say("Automatik pausiert. Weniger als 500 MB frei.", .warning)
+            return
+        }
+        takePhoto(automatically: true)
+    }
+
+    private func automaticSample(_ i: FrameInfo) -> AutomaticCapture.Sample? {
+        guard let r = lock else { return nil }
+        let centre = session.preset.usesRing ? alignedGrid?.aimPoint.map { -$0.z } : nil
+        return AutomaticCapture.Sample(time: i.time, age: ProcessInfo.processInfo.systemUptime - i.time,
+                                       pose: i.pose, tracking: i.tracking == .normal, mapReady: i.mapReady,
+                                       speed: speed, blur: blurNow(time: r.time), focused: !focusMiss(r),
+                                       raw: session.mode == .raw, distance: centre ?? depth?.median,
+                                       near: depth?.near, sensor: sensor, preset: session.preset)
     }
 
     /// Empfehlungen erst wechseln, wenn sie 1,5 Sekunden stabil sind. Sonst springen sie beim Schwenken hin und her.
@@ -574,6 +632,7 @@ import SwiftUI
     // MARK: Einmessen
 
     func beginMetering() async {
+        automatic.pause()
         let arWasRunning = phase == .live
         if arWasRunning { stationMap = lastInfo?.mapReady == true ? try? await arSession.currentWorldMap() : nil }
         guard !closed else { return }
@@ -657,6 +716,7 @@ import SwiftUI
     /// Die Vorschau verwendet das physische Objektiv, auch für 0,5x und
     /// Tele. Währenddessen dürfen weder ARKit noch die Messkamera laufen.
     func beginPreview() {
+        automatic.pause()
         guard phase == .live || phase == .metering else { return }
         run { [self] in
             if phase == .live {
@@ -724,7 +784,8 @@ import SwiftUI
         guard phase == .live, !busy else { return }
         guard !session.requires48 || m == .raw else { return }
         session.mode = m
-        if m == .raw { autoShoot = false }
+        automatic.reset()
+        if m == .walk { series = false }
         Task { await save() }
     }
 
@@ -817,24 +878,58 @@ import SwiftUI
         }
     }
 
+    /// Bildschirm und Hardware schalten dieselbe Automatik. Eine Pause
+    /// unterbricht nie das Speichern einer bereits ausgelösten Aufnahme.
     func shutter() {
+        guard canPressShutter else { return }
+        if autoShoot {
+            automatic.pause()
+        } else if automaticMode {
+            captureResult = nil
+            toast = nil
+            automatic.start(from: session.activePhotos.last?.pose)
+            advice = StepAdvice(hint: Hint("Kurz ruhig halten", .info), step: 0, progress: 0, shouldShoot: false)
+        } else {
+            takePhoto(automatically: false)
+        }
+    }
+
+    private enum AutoStop: Error { case paused, moved }
+
+    private func checkAutomatic(_ enabled: Bool) throws {
+        if enabled && (!autoShoot || !inForeground || closed || UIApplication.shared.applicationState != .active) {
+            throw AutoStop.paused
+        }
+    }
+
+    private func takePhoto(automatically: Bool) {
         guard canShoot else { return }
         guard !session.requires48 || (session.mode == .raw && rawFormat.is48 && RawCapability.fullSizeLenses.contains(lens)) else {
+            automatic.pause()
             captureResult = Hint("Kein Foto. Für diese Aufnahme sind 48 MP erforderlich.", .problem)
             return
         }
         // Eine unvollständige Raumkarte entwertet den Standort, nie den Auslöser.
         captureLog = [Date().ISO8601Format(), session.mode.rawValue, lens.deviceTitle]
+        captureLog.append(automatically ? "Auto" : "Einzelbild")
         captureResult = nil
         toast = nil
         step("Foto wird aufgenommen …")
         run { [self] in
             defer { captureStep = nil }
             do {
-                if session.mode == .walk { try await shootWalk() }
-                else { try await shootRaw() }
+                try checkAutomatic(automatically)
+                if session.mode == .walk { try await shootWalk(automatically: automatically) }
+                else { try await shootRaw(automatically: automatically) }
+            } catch AutoStop.paused {
+                automatic.pause()
+                captureLog.append("Vor dem Auslösen pausiert")
+            } catch AutoStop.moved {
+                automatic.waitForNewSample()
+                captureLog.append("Standort oder Bewegung geändert")
+                if autoShoot { say("Kurz ruhig halten", .warning) }
             } catch {
-                autoShoot = false
+                automatic.pause()
                 let stage = captureStep ?? "Aufnahme"
                 let reason = error as NSError
                 captureLog.append("\(reason.domain) \(reason.code)")
@@ -862,7 +957,7 @@ import SwiftUI
         return blurNow(time: time)
     }
 
-    private func shootWalk() async throws {
+    private func shootWalk(automatically: Bool) async throws {
         guard var r = session.lock(.wide), let d = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
         else { throw CameraError.setup }
         if r.lensPosition == nil {
@@ -876,6 +971,8 @@ import SwiftUI
         guard let settings = arSession.configuration?.videoFormat.defaultPhotoSettings else { throw CameraError.setup }
         settings.photoQualityPrioritization = .speed // alles andere darf die feste Belichtung überschreiben
         let before = (grid: alignedGrid, pose: lastGridPose, time: lastGridTime)
+        try checkAutomatic(automatically)
+        if automatically, !readyAfterPreparation { throw AutoStop.moved }
         let frame = try await arSession.captureHighResolutionFrame(using: settings)
         // Maßgeblich ist die Pose des gelieferten Bildes, nicht die beim Tippen.
         let shotPose = Pose(frame.camera.transform)
@@ -913,7 +1010,7 @@ import SwiftUI
         addAnchor(record)
         qualityWarning(record)
         if autoShoot && !record.countsForCoverage {
-            autoShoot = false
+            automatic.pause()
             say("Automatik pausiert. Foto \(record.number) bitte prüfen und wiederholen.", .warning)
         }
     }
@@ -923,11 +1020,16 @@ import SwiftUI
         return !ApertureChoice.sharpRange(focus: f, aperture: r.aperture, lens: lens, circle: session.mode == .walk ? 4 : 3).contains(z)
     }
 
-    private func shootRaw() async throws {
-        if phase == .live { try await enterStation() }
+    private var readyAfterPreparation: Bool {
+        guard let i = lastInfo, let current = automaticSample(i) else { return false }
+        return automatic.allowsHandover(current)
+    }
+
+    private func shootRaw(automatically: Bool) async throws {
+        if phase == .live { try await enterStation(automatically: automatically) }
         guard phase == .station else { throw CameraError.setup }
         do {
-            try await shootStation()
+            try await shootStation(automatically: automatically)
         } catch {
             if !series { leaveStation() }
             throw error
@@ -936,13 +1038,23 @@ import SwiftUI
     }
 
     /// ARKit anhalten, RAW-Kamera starten, feste Werte setzen.
-    private func enterStation() async throws {
+    private func enterStation(automatically: Bool) async throws {
         guard session.lock(lens) != nil else { throw CameraError.setup }
         phase = .handover
         stationShots = 0
         step("Kamera vorbereiten …")
         // Erst die Karte sichern, dann anhalten: So findet ARKit danach schnell zurück.
         stationMap = lastInfo?.mapReady == true ? try? await arSession.currentWorldMap() : nil
+        if automatically {
+            do {
+                try checkAutomatic(true)
+                guard readyAfterPreparation else { throw AutoStop.moved }
+            } catch {
+                stationMap = nil
+                if phase == .handover { phase = .live }
+                throw error
+            }
+        }
         let start = lastInfo?.pose ?? pose
         stationTime = lastInfo?.time ?? 0
         stationTracked = lastInfo?.tracking == .normal
@@ -953,6 +1065,7 @@ import SwiftUI
         arSession.pause()
         do {
             try await Task.sleep(for: .milliseconds(150)) // ARKit braucht einen Moment, bis die Kamera frei ist
+            try checkAutomatic(automatically)
             try await raw.start(lens)
             guard var r = session.lock(lens) else { throw CameraError.setup }
             applied = nil
@@ -976,15 +1089,17 @@ import SwiftUI
         }
     }
 
-    private func shootStation() async throws {
+    private func shootStation(automatically: Bool) async throws {
         guard let r = session.lock(lens), applied != nil else { throw CameraError.setup }
         let desired = rawFormat
         step("Kurz ruhig halten …")
         let blur = try await waitUntilStill(time: r.time, limit: .milliseconds(500))
+        try checkAutomatic(automatically)
+        if automatically && !(0...Blur.allowed(for: sensor)).contains(blur) { throw AutoStop.moved }
         let t = motion.uprightTurns ?? turns
         turns = t
         let (capture, format) = try await RawCapturePlan.capture(first: desired, retryIf: { error in
-            guard !self.closed, UIApplication.shared.applicationState == .active else { return false }
+            guard !self.closed, !automatically || self.autoShoot, UIApplication.shared.applicationState == .active else { return false }
             if let camera = error as? CameraError {
                 switch camera {
                 case .noData, .rejected: return true
@@ -993,6 +1108,7 @@ import SwiftUI
             }
             return (error as NSError).domain == AVFoundationErrorDomain
         }) { [self] format in
+            try checkAutomatic(automatically)
             let retry = format != desired
             step(retry ? "Zweiter Versuch mit 48 MP …" : "Foto aufnehmen …")
             captureLog.append(format.rawValue)
@@ -1021,6 +1137,7 @@ import SwiftUI
             let size = shot.width > 0 && shot.height > 0 ? "\(shot.width) × \(shot.height)" : "Größe unbekannt"
             if session.requires48 { nextFormat[lens] = RawCapturePlan.alternative(to: format) }
             series = false
+            automatic.pause()
             finishCapture("Separat gespeichert · \(size). Keine 48 MP bestätigt. Bitte erneut auslösen.", .warning)
             return
         }
@@ -1051,7 +1168,12 @@ import SwiftUI
         await commit(record.checkedPosition(.notRecovered), thumbnail: shot.thumbnail, grid: nil, gridPose: lastGridPose)
         unanchored.append(record)
         if shot.captureWarning, captureResult?.level == .good {
+            automatic.pause()
             finishCapture("Foto \(number) gespeichert. Kamera meldet einen Fehler. Bitte prüfen.", .warning)
+        }
+        if autoShoot && (record.sharpness?.isBlurry == true || !record.flags.isDisjoint(with: [.blurRisk, .outOfFocusRange])) {
+            automatic.pause()
+            say("Automatik pausiert. Bitte Schärfe prüfen.", .warning)
         }
         if series { qualityWarning(record) }
         if flags.contains(.exposureDiffers) || flags.contains(.smallerThanWanted) {
@@ -1121,16 +1243,16 @@ import SwiftUI
         session.ring?.add(p)
         if let grid { countSurface(p, grid: grid, gridPose: gridPose) }
         markers.show(p, thumbnail: folder.appending(path: p.thumbnail))
-        lastShot = ProcessInfo.processInfo.systemUptime
         lastMesh = 0
         let saved = await save()
         if saved {
+            automatic.saved(at: p.pose)
             let size = RawFormat.isFullSize(width: p.intrinsics.width, height: p.intrinsics.height) ? "48 MP" : "\(p.intrinsics.width) × \(p.intrinsics.height)"
             finishCapture("Foto \(p.number) gespeichert · \(size)", .good)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             compareSavedPhoto(p)
         } else {
-            autoShoot = false
+            automatic.pause()
             waitingForImage.removeValue(forKey: p.id)
             finishCapture("Original gespeichert. Eintrag im Projekt fehlgeschlagen. Unter „Dateien“ prüfen.", .problem)
         }
@@ -1156,6 +1278,7 @@ import SwiftUI
 
     /// Nach einer Unterbrechung misst iOS neu; die festen Werte müssen wieder gesetzt werden.
     func becameActive() {
+        inForeground = true
         guard editor == nil else { return }
         switch phase {
         case .live: Task { await lockAR() }
