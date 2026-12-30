@@ -57,7 +57,9 @@ actor DiskWriter {
 
     func loadCoverage(in folder: URL) -> SurfaceCoverage? {
         guard let d = try? Data(contentsOf: folder.appending(path: Project.coverageFile)) else { return nil }
-        return try? PropertyListDecoder().decode(SurfaceCoverage.self, from: d)
+        var coverage = try? PropertyListDecoder().decode(SurfaceCoverage.self, from: d)
+        coverage?.requireImageMatches()
+        return coverage
     }
 
     /// Schreibt die Posen-Dateien aller Abschnitte nach `export/`.

@@ -15,7 +15,9 @@ Der Kameratest prüft Auflösung und feste Belichtung getrennt. Bei 48 MP hat di
 
 ## Wo ist mein Foto?
 
-Das kleine Zahlenfeld im Sucher zählt die Fotos der gesamten Projektserie. **Foto gespeichert** erscheint erst nach dem Schreiben von Bild und Fotoliste. Während die Kamera arbeitet, zeigt die App den aktuellen Schritt und lässt sich über das Kreuz erst danach schließen. Ohne brauchbare Raumkarte bleibt das RAW-Foto erhalten, sein Standort bleibt unsicher.
+Im Sucher auf das letzte Bild neben dem Auslöser tippen. Die Zahl darauf zählt die Fotos der ganzen Serie. In der Galerie steht, wie viele Originaldateien vorhanden und lesbar sind. Die App prüft die Dateigröße und den Zugriff, nicht alle Bilddaten. Eine fehlende oder leere Datei wird auch dann markiert, wenn noch ein Vorschaubild da ist. Über **Fertig** geht es zurück zur Kamera. In der Auswertung öffnet **Fotos im Projekt** dieselbe Galerie. **Letztes Foto löschen** liegt unter **Mehr**.
+
+**Foto gespeichert** erscheint erst nach dem Schreiben von Bild und Fotoliste. Während die Kamera arbeitet, zeigt die App den aktuellen Schritt und lässt sich über das Kreuz erst danach schließen. Ohne brauchbare Raumkarte bleibt das RAW-Foto erhalten, sein Standort bleibt unsicher.
 
 Die Originale liegen in **Dateien → Auf meinem iPhone → Splat-Kamera → Projektordner**, getrennt von der Fotos-App. Die Auswertung zeigt auch separat gespeicherte Dateien und Originale ohne Eintrag in der Fotoliste. Ordner mit unlesbarer Fotoliste lassen sich zur Prüfung öffnen. Fehlende Standorte werden nicht ergänzt.
 
@@ -86,19 +88,23 @@ Für den Bildimport am PC den ganzen Projektordner übertragen. RAW mit dem obig
 
 ## Abdeckung prüfen
 
-- **Auf Fotos** zeigt, wie viel der bisher von LiDAR erkannten Oberfläche im aktuellen Abschnitt auf brauchbaren Fotos liegt. Eine Stelle zählt auch nach vielen Bildern nur einmal. Die Quadratmeter sind grob geschätzt und umfassen z. B. auch Wände und Möbel. Eine verdeckte Rückseite fehlt in der Rechnung. Beim Weitergehen kann die erkannte Fläche wachsen.
-- Die farbigen Felder liegen im Sucher auf dem Motiv. Rot bedeutet, dass noch ein Foto fehlt. Gelb bedeutet, dass es Fotos gibt, aber noch Blickwinkel fehlen. Für Grün braucht es fünf Fotos, davon drei Richtungen mit mindestens 5° Abstand voneinander. Zwei Richtungen müssen mindestens 15° auseinanderliegen. Oben zwischen **Alle**, **Lücken** und **Aus** wechseln. Auf den Fotos bleiben die Markierungen unsichtbar.
-- Auf **Auf Fotos** tippen, um die Karte mit den Standorten zu öffnen. Darunter steht die geschätzte Fläche je Farbe. Die automatische Aufnahme pausiert dabei. In der Auswertung zeigt ein Tipp auf eine Fotonummer den Standort und die Angaben zum Foto.
+- **Fläche** zeigt, wie viel der bisher von LiDAR erkannten Oberfläche im aktuellen Abschnitt auf brauchbaren Fotos liegt. Eine Stelle zählt auch nach vielen Bildern nur einmal. Die Quadratmeter sind grob geschätzt und umfassen z. B. auch Wände und Möbel. Eine verdeckte Rückseite fehlt in der Rechnung. Beim Weitergehen kann die erkannte Fläche wachsen.
+- Die farbigen Felder liegen im Sucher auf dem Motiv. Rot bedeutet, dass noch ein Foto fehlt. Gelb bedeutet, dass es Fotos gibt, aber noch Blickwinkel fehlen. Für Grün braucht es fünf Fotos, davon drei Richtungen mit mindestens 5° Abstand voneinander. Zwei Richtungen müssen mindestens 15° auseinanderliegen. Außerdem müssen an dieser Stelle übereinstimmende Bilddetails aus zwei brauchbaren Fotos vorliegen. Bereits vorhandene Flächen aus älteren Projekten bleiben ohne Bildnachweis höchstens gelb. Oben zwischen **Alle**, **Lücken** und **Aus** wechseln. Auf den Fotos bleiben die Markierungen unsichtbar.
+- Auf **Fläche** tippen, um die Karte mit den Standorten zu öffnen. Darunter steht die geschätzte Fläche je Farbe. Die automatische Aufnahme pausiert dabei. In der Auswertung zeigt ein Tipp auf eine Fotonummer den Standort und die Angaben zum Foto.
 - Optional bei Objekt, Fahrzeug und Person die Mitte mit dem Fadenkreuz anpeilen und unter **Mehr → Nur das Motiv markieren** eingrenzen. Boden und Hintergrund können die Schätzung beeinflussen. Über **Mitte neu setzen** die Auswahl ändern oder mit **Alle Flächen anzeigen** wieder aufheben. Die Ringe in der Karte zeigen zusätzlich belegte Blickrichtungen in drei Höhen.
 - Fotos zählen nur dort zur Fläche, wo eine passende Tiefenmessung vorliegt. Bei 0,5x bleibt deshalb der zusätzliche Bildrand ungeprüft. Alte Karten können frühere Randtreffer enthalten, die sich nachträglich nicht trennen lassen.
 - Fotos mit Verwacklungswarnung, unsicherer Ortung oder zu großem Abstand zum Schärfebereich zählen für neue Aufnahmen nicht mit. Bei RAW-Serien zählt nur die erste Aufnahme am Standort. Während des RAW-Fotos pausiert die Tiefenmessung.
 
 ## Fotos überprüfen
 
+- Nach dem Speichern vergleicht die App das neue Foto mit bis zu drei vorherigen Fotos desselben Abschnitts. Sie nutzt aufrechte Vorschauen auf dem iPhone. Es werden keine Bilder hochgeladen. Die RAW-Originale bleiben unverändert.
+- Ab sechs zusammenpassenden Details verbindet die App zwei Bilder. Ein Tipp auf ein Foto zeigt die Anzahl der Details und die Nummer des besten Vergleichsbilds. Das ist keine Prozentangabe zur Überlappung. Für grüne Flächen müssen die Details in beiden Fotos zu derselben LiDAR-Messstelle passen. Die geschätzten Kamerapositionen bleiben unverändert.
+- Bei **Mehr Überlappung** einen kleineren Schritt machen und Teile des letzten Motivs mit aufnehmen. Glatte oder sich wiederholende Flächen, fehlende Vorschauen und große Wechsel des Blickwinkels können den Vergleich verhindern. Der Sucher zeigt dann keine Bestätigung. Auch ein Foto ohne Treffer bleibt gespeichert.
+
 - Die App prüft die Kanten im verkleinerten Rundgang-JPG. Bei RAW prüft sie die mitgelieferte Vorschau. Die volle Schärfe einer 48-MP-Datei lässt sich daran nicht beurteilen. Ohne klare Kanten oder Vorschau bleibt das Ergebnis offen.
 - Bei RAW bis zur Rückkehr des Kamerabilds ruhig halten. Die App prüft Bewegung und Drehung sowie die Position nach dem Wechsel. Sie warnt auch bei fehlender Karte, alten Messungen und weiteren Fotos einer Serie. Ein Hinweis bedeutet, dass der geschätzte Standort abweichen kann.
 - Ein RAW-Foto zählt erst nach der Wiedererkennung zur Abdeckung. Bei Unschärfe oder unsicherer Position bleibt die Stelle offen. Die Fotos bleiben gespeichert und im Export. Die Automatik im Rundgang pausiert bei einem für die Abdeckung ungeeigneten Bild.
-- In der Auswertung **Nur markierte Fotos** wählen und auf ein Foto tippen. Dort stehen der Grund und das Ergebnis der Schärfeprüfung.
+- In der Auswertung **Fotos im Projekt → Nur markierte Fotos** wählen und auf ein Foto tippen. Dort stehen der Grund und das Ergebnis der Schärfeprüfung.
 
 ## Exporte nachprüfen
 

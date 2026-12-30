@@ -117,11 +117,17 @@ public struct SurfaceCoverage: Sendable, Codable {
         private var origin: Vec3?
         private var observations: [Int]?
         private var threeViews: Bool?
+        // nil nur bei alten Karten und reinen Geometrietests. Ein leeres
+        // Paar wartet noch auf übereinstimmende Details an dieser Stelle.
+        fileprivate var proof: [Int]?
+
+        fileprivate func observed(_ index: Int) -> Bool { observations?.contains(index) == true }
 
         public var point: Vec3 { samples > 0 ? pointSum / Double(samples) : .zero }
         public var normal: Vec3 { normalSum.scanUnit }
         public var level: CoverageLevel {
             if photos == 0 { return .none }
+            if proof?.isEmpty == true { return .weak }
             guard photos >= SurfaceCoverage.goodPhotos, spread + 1e-9 >= SurfaceCoverage.goodSpread else { return .weak }
             if let threeViews { return threeViews ? .good : .weak }
             // Bei alten Karten nur das anerkennen, was die gespeicherten
@@ -192,6 +198,7 @@ public struct SurfaceCoverage: Sendable, Codable {
             guard photos > 0 else { return }
             if let index, let i = observations?.lastIndex(of: index) {
                 observations?.remove(at: i)
+                if proof?.contains(index) == true { proof = [] }
             } else {
                 // Alte Karten kennen keine Verweise. Bei unvollständiger
                 // Historie nur passende gespeicherte Richtungen entfernen.
@@ -218,6 +225,7 @@ public struct SurfaceCoverage: Sendable, Codable {
     public private(set) var patches: [Key: Patch] = [:]
     private var target: TargetSelection?
     private var cameras: [Vec3]?
+    private var photoIndices: [UUID: Int]?
 
     public init(size: Double = 0.2) { self.size = size }
 
@@ -351,7 +359,7 @@ public struct SurfaceCoverage: Sendable, Codable {
     /// Auch bei 0,5x bleiben ungemessene Ränder ohne neuen Treffer.
     @discardableResult
     public mutating func addPhoto(pose: Pose, intrinsics k: Intrinsics, grid: DepthGrid, gridPose: Pose,
-                                  in ring: RingCoverage? = nil) -> Set<Key> {
+                                  in ring: RingCoverage? = nil, photoID: UUID? = nil) -> Set<Key> {
         let samples = measurements(grid: grid, pose: gridPose, in: ring).filter { k.contains(pose.toCamera($0.point)) }
         let hit = touched(from: pose.position, samples: samples)
         if selection(in: ring) != nil {
@@ -360,7 +368,7 @@ public struct SurfaceCoverage: Sendable, Codable {
             target?.keys.formUnion(hit)
             target?.follow(samples, from: gridPose.position)
         }
-        count(hit, from: pose.position)
+        count(hit, from: pose.position, photoID: photoID)
         return hit
     }
 
@@ -381,18 +389,63 @@ public struct SurfaceCoverage: Sendable, Codable {
         return hit
     }
 
-    private mutating func count(_ hit: Set<Key>, from camera: Vec3) {
+    private mutating func count(_ hit: Set<Key>, from camera: Vec3, photoID: UUID? = nil) {
         guard !hit.isEmpty else { return }
         if cameras == nil { cameras = [] }
         let index: Int
-        if let existing = cameras?.lastIndex(of: camera) {
+        if let photoID {
+            if photoIndices == nil { photoIndices = [:] }
+            guard photoIndices?[photoID] == nil else { return }
+            index = cameras?.count ?? 0
+            cameras?.append(camera)
+            photoIndices?[photoID] = index
+        } else if let existing = cameras?.lastIndex(of: camera) {
             index = existing
         } else {
             index = cameras?.count ?? 0
             cameras?.append(camera)
         }
         let positions = cameras ?? []
-        for k in hit { patches[k]?.record(index, cameras: positions) }
+        for k in hit {
+            if photoID != nil && patches[k]?.proof == nil { patches[k]?.proof = [] }
+            patches[k]?.record(index, cameras: positions)
+        }
+    }
+
+    /// Alte Karten enthalten noch keinen Bildnachweis. Ihre Flächen bleiben
+    /// erhalten, bis sie sich mit neuen Bildern bestätigen lassen.
+    public mutating func requireImageMatches() {
+        for key in patches.keys where patches[key]?.proof == nil && patches[key]?.photos != 0 {
+            patches[key]?.proof = []
+        }
+    }
+
+    /// Ein Bildpaar bestätigt nur Stellen, die auf beiden Tiefenbildern lagen.
+    /// Auch ein sehr guter Treffer auf dem Hintergrund bestätigt kein Objekt davor.
+    public mutating func confirm(_ matches: [ImageMatch], current: PhotoRecord, previous: PhotoRecord, hits: Set<Key>) {
+        guard current.segment == previous.segment, current.number > previous.number,
+              current.countsForCoverage, previous.countsForCoverage,
+              matches.count >= PhotoOverlap.minimum,
+              let a = photoIndices?[current.id], let b = photoIndices?[previous.id], a != b else { return }
+        let source = MatchProjection(current), target = MatchProjection(previous)
+        for key in hits {
+            guard let patch = patches[key], patch.proof?.isEmpty == true,
+                  patch.observed(a), patch.observed(b),
+                  let u = source.footprint(patch.point, size: size),
+                  let v = target.footprint(patch.point, size: size) else { continue }
+            if matches.contains(where: { u.contains($0.source) && v.contains($0.target) }) {
+                patches[key]?.proof = [a, b]
+            }
+        }
+    }
+
+    /// Auch nach dem erneuten Öffnen können mehrere Fotos vom selben Ort stammen.
+    public mutating func removePhoto(id: UUID) {
+        guard let i = photoIndices?.removeValue(forKey: id), let positions = cameras,
+              positions.indices.contains(i) else { return }
+        for key in patches.keys where patches[key]?.observed(i) == true {
+            patches[key]?.remove(i, camera: positions[i], cameras: positions)
+        }
     }
 
     /// Anteil gut abgedeckter Fläche (0...1).

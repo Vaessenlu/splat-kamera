@@ -29,7 +29,7 @@ import SwiftUI
     private var captureLog: [String] = []
     var isTakingPhoto: Bool { captureStep != nil }
     var canShoot: Bool {
-        guard !busy, !closed, editor == nil, !viewingMap, !viewingOptions, !confirmingDeletion else { return false }
+        guard !busy, !closed, editor == nil, !viewingMap, !viewingGallery, !viewingOptions, !confirmingDeletion else { return false }
         if phase == .station { return true }
         return phase == .live && (tracking == .normal || session.mode == .raw)
     }
@@ -43,6 +43,7 @@ import SwiftUI
     private(set) var surfaceArea = SurfaceArea()
     private(set) var mapSurface: [SurfaceCoverage.Patch] = []
     private(set) var editor: SettingsPreview?
+    var viewingGallery = false
     var viewingOptions = false
     var confirmingDeletion = false
     var viewingMap = false {
@@ -105,7 +106,10 @@ import SwiftUI
     @ObservationIgnored private var pendingGrid: (DepthGrid, Pose)?
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var coverageReady = false
-    @ObservationIgnored private var covered: [UUID: (Vec3, Set<SurfaceCoverage.Key>)] = [:]
+    @ObservationIgnored private let localFeatures = LocalFeatures()
+    @ObservationIgnored private var comparisonTask: Task<Void, Never>?
+    @ObservationIgnored private var waitingForImage: [UUID: Set<SurfaceCoverage.Key>] = [:]
+    @ObservationIgnored private var waitingForPosition: [UUID: PhotoComparison] = [:]
     @ObservationIgnored private var lastDepthTime: TimeInterval = 0
     @ObservationIgnored private var framingCandidate: (FramingAdvice, TimeInterval)?
     @ObservationIgnored private var focusSince: TimeInterval?
@@ -205,6 +209,7 @@ import SwiftUI
         // Ein bereits angenommener Auslöser muss bis zur Dateisicherung laufen.
         if !isTakingPhoto { work?.cancel() }
         await work?.value
+        await comparisonTask?.value
         await editor?.stop()
         editor = nil
         await persist()
@@ -237,6 +242,7 @@ import SwiftUI
         let photo = isTakingPhoto ? work : nil
         Task {
             await photo?.value
+            await comparisonTask?.value
             await persist()
             end()
         }
@@ -352,7 +358,8 @@ import SwiftUI
         motion.endBridge()
         stationMap = nil
         resumeExpected = nil
-        covered = [:]
+        waitingForImage = [:]
+        waitingForPosition = [:]
         redraw?.cancel()
         markers.clear()
         runFresh()
@@ -429,9 +436,11 @@ import SwiftUI
         var warning: PhotoRecord?
         for (index, original) in unanchored.enumerated() {
             guard let i = session.photos.lastIndex(where: { $0.id == original.id }) else { continue }
-            let photo = original.checkedPosition(issue)
+            var photo = original.checkedPosition(issue)
+            photo.overlap = session.photos[i].overlap
             session.photos[i] = photo
             if index == 0, let (grid, gridPose) = pendingGrid { countSurface(photo, grid: grid, gridPose: gridPose) }
+            waitingForPosition.removeValue(forKey: photo.id)
             markers.show(photo, thumbnail: folder.appending(path: photo.thumbnail))
             addAnchor(photo)
             if warning == nil && (photo.rawPositionIssue != nil || photo.sharpness?.isBlurry == true) { warning = photo }
@@ -496,7 +505,7 @@ import SwiftUI
                 if viewingMap, let points { mapSurface = points }
             }
         }
-        if autoShoot, !viewingMap, !viewingOptions, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
+        if autoShoot, !viewingMap, !viewingGallery, !viewingOptions, session.mode == .walk, advice.shouldShoot, !busy, i.tracking == .normal, let l = lock {
             if blurNow(time: l.time) > Blur.allowed(for: sensor) { advice.hint = Hint("Kurz stehen bleiben", .good) }
             else if i.time - lastShot > 0.7 { shutter() }
         }
@@ -1066,8 +1075,43 @@ import SwiftUI
 
     private func countSurface(_ p: PhotoRecord, grid: DepthGrid, gridPose: Pose) {
         guard p.countsForCoverage else { return }
-        let hits = coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose, in: session.ring)
-        covered[p.id] = (p.pose.position, hits)
+        let hits = coverage.addPhoto(pose: p.pose, intrinsics: p.intrinsics, grid: grid, gridPose: gridPose,
+                                     in: session.ring, photoID: p.id)
+        if let comparison = waitingForPosition.removeValue(forKey: p.id) {
+            confirm(comparison, photo: p, hits: hits)
+        } else if p.overlap == nil {
+            waitingForImage[p.id] = hits
+        }
+    }
+
+    /// Die Dateisicherung und der Wechsel zurück zum Sucher warten nie auf
+    /// den Bildvergleich. Ergebnisse in Aufnahmereihenfolge eintragen.
+    private func compareSavedPhoto(_ p: PhotoRecord) {
+        let earlier = comparisonTask, references = session.references(for: p)
+        comparisonTask = Task { [weak self, localFeatures, folder] in
+            await earlier?.value
+            let comparison = await localFeatures.compare(p, with: references, folder: folder)
+            guard let self, let i = session.photos.lastIndex(where: { $0.id == p.id }) else { return }
+            session.photos[i].overlap = comparison.status
+            for (id, matches) in comparison.pairs {
+                session.connect(p.id, with: id, count: matches.count)
+            }
+            if let hits = waitingForImage.removeValue(forKey: p.id) {
+                confirm(comparison, photo: session.photos[i], hits: hits)
+            } else if unanchored.first?.id == p.id, !comparison.pairs.isEmpty {
+                waitingForPosition[p.id] = comparison
+            }
+            await save()
+        }
+    }
+
+    private func confirm(_ comparison: PhotoComparison, photo: PhotoRecord, hits: Set<SurfaceCoverage.Key>) {
+        guard photo.segment == session.segment, !hits.isEmpty else { return }
+        for (id, matches) in comparison.pairs {
+            guard let other = session.photos.last(where: { $0.id == id }) else { continue }
+            coverage.confirm(matches, current: photo, previous: other, hits: hits)
+        }
+        lastMesh = 0
     }
 
     private func commit(_ p: PhotoRecord, thumbnail: Data?, grid: DepthGrid?, gridPose: Pose) async {
@@ -1084,8 +1128,10 @@ import SwiftUI
             let size = RawFormat.isFullSize(width: p.intrinsics.width, height: p.intrinsics.height) ? "48 MP" : "\(p.intrinsics.width) × \(p.intrinsics.height)"
             finishCapture("Foto \(p.number) gespeichert · \(size)", .good)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            compareSavedPhoto(p)
         } else {
             autoShoot = false
+            waitingForImage.removeValue(forKey: p.id)
             finishCapture("Original gespeichert. Eintrag im Projekt fehlgeschlagen. Unter „Dateien“ prüfen.", .problem)
         }
         if session.photos.count % 10 == 0, DeviceInfo.freeGigabytes < 10 {
@@ -1096,13 +1142,13 @@ import SwiftUI
     func undoLast() {
         guard let p = session.activePhotos.last, !busy, phase == .live else { return }
         captureResult = nil
+        session.disconnect(p.id)
         session.photos.removeAll { $0.id == p.id }
         markers.remove(p.id)
         recountRing()
-        if let (camera, keys) = covered.removeValue(forKey: p.id) {
-            coverage.removePhoto(from: camera, keys: keys)
-            lastMesh = 0
-        }
+        waitingForImage.removeValue(forKey: p.id)
+        coverage.removePhoto(id: p.id)
+        lastMesh = 0
         for path in [p.file, p.thumbnail] { try? FileManager.default.removeItem(at: folder.appending(path: path)) }
         say("Foto \(p.number) gelöscht", .info)
         Task { await save() }

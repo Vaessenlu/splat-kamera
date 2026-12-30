@@ -84,9 +84,15 @@ struct ProjectRow: View {
         let count = project.session.photos.count
         let total = count == 1 ? "1 Foto" : "\(count) Fotos"
         HStack(spacing: 12) {
-            Thumb(url: project.session.photos.last.map { project.folder.appending(path: $0.thumbnail) })
-                .frame(width: 64, height: 64)
-                .clipShape(.rect(cornerRadius: 10))
+            Group {
+                if let last = project.session.photos.last {
+                    GalleryThumbnail(photo: last, folder: project.folder)
+                } else {
+                    Thumb(url: nil)
+                }
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(.rect(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 3) {
                 Text(project.session.name).font(.headline)
                 Label(project.session.preset.title, systemImage: project.session.preset.symbol).font(.subheadline).foregroundStyle(.secondary)

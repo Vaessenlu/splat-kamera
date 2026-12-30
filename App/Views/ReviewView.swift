@@ -9,7 +9,7 @@ struct ReviewView: View {
     @State private var area = SurfaceArea()
     @State private var selection: PhotoRecord?
     @State private var working = false
-    @State private var warningsOnly = false
+    @State private var showingGallery = false
     @State private var separateFiles: ProjectOriginals?
     @State private var fileCheckFailed = false
     @State private var status: String?
@@ -57,10 +57,6 @@ struct ReviewView: View {
                 }
             }
             share
-            Section("Fotos im Projekt") {
-                if !report.warningCounts.isEmpty { Toggle("Nur markierte Fotos", isOn: $warningsOnly) }
-                grid
-            }
         }
         .navigationTitle(s.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -79,55 +75,16 @@ struct ReviewView: View {
             let estimate = await Task.detached { loaded?.area(in: ring) ?? .init() }.value
             if !Task.isCancelled { coverage = loaded; area = estimate }
         }
-        .onChange(of: s) { zip = nil; status = nil; warningsOnly = false } // neue Fotos: altes ZIP verwerfen
+        .onChange(of: s) { zip = nil; status = nil } // neue Fotos: altes ZIP verwerfen
+        .sheet(isPresented: $showingGallery) {
+            PhotoGallery(session: s, folder: project.folder, coverage: coverage)
+        }
         .sheet(item: $selection) { photo in
             NavigationStack {
-                List {
-                    Thumb(url: project.folder.appending(path: photo.thumbnail))
-                        .aspectRatio(photo.orientation == .landscape ? 4.0 / 3 : 3.0 / 4, contentMode: .fit)
-                        .frame(maxHeight: 240).clipped()
-                    Section {
-                        SceneMapView(photos: s.photos.filter { $0.segment == photo.segment }, current: photo.pose,
-                                     currentLens: photo.lens, ring: photo.segment == s.segment ? report.ring : nil,
-                                     surface: photo.segment == s.segment ? (coverage?.mapPoints(in: report.ring) ?? []) : [],
-                                     interactive: true)
-                            .frame(height: 270).listRowInsets(EdgeInsets())
-                    } footer: {
-                        Text("Weiß zeigt Standort und Blickrichtung von Foto \(photo.number) in Abschnitt \(photo.segment).")
-                        if photo.segment != s.segment { Text("Die Flächen sind nur für den aktuellen Abschnitt gespeichert.") }
-                    }
-                    LabeledContent("Standort", value: photo.poseIsExact ? "Gemessen" : "Geschätzt")
-                    if let issue = photo.rawPositionIssue {
-                        Label(issue.title, systemImage: "location.slash").foregroundStyle(.orange)
-                    }
-                    if let check = photo.sharpness {
-                        Label(check.title, systemImage: "viewfinder")
-                            .foregroundStyle(check.isBlurry ? Color.orange : Color.secondary)
-                    }
-                    if !photo.countsForCoverage {
-                        Text("Dieses Foto bleibt im Projekt und zählt nicht zur Abdeckung.").font(.footnote)
-                    }
-                    LabeledContent(photo.lens.title(on: s.device), value: "\(photo.uprightIntrinsics.width) × \(photo.uprightIntrinsics.height)")
-                    LabeledContent("Ziel", value: exposure(photo.wantedTime, photo.wantedISO, photo.wantedAperture))
-                    LabeledContent("Datei", value: exposure(photo.time, photo.iso, photo.aperture))
-                    ForEach(PhotoFlag.allCases.filter {
-                        photo.reviewFlags.contains($0) && !($0 == .trackingLimited && photo.rawPositionIssue != nil)
-                            && !($0 == .imageBlurry && photo.sharpness != nil)
-                    }, id: \.self) {
-                        Label($0.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                }
-                .navigationTitle("Foto \(photo.number)")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { selection = nil } } }
+                PhotoDetail(photo: photo, session: s, folder: project.folder, coverage: coverage)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { selection = nil } } }
             }
         }
-    }
-
-    private func exposure(_ time: Double?, _ iso: Double?, _ aperture: Double?) -> String {
-        let t = time.flatMap { $0 > 0 ? Theme.shutter($0) : nil } ?? "–"
-        let i = iso.map { String(Int($0.rounded())) } ?? "–"
-        return "\(t) · ISO \(i) · \(aperture.map(Theme.aperture) ?? "–")"
     }
 
     private var lensCounts: String {
@@ -149,6 +106,16 @@ struct ReviewView: View {
             }
             .monospacedDigit()
             if !s.photos.isEmpty {
+                Button { showingGallery = true } label: {
+                    HStack(spacing: 12) {
+                        GalleryButtonLabel(session: s, folder: project.folder)
+                        Text("Fotos im Projekt").font(.headline)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 DisclosureGroup {
                     ForEach(PhotoFlag.allCases, id: \.self) { flag in
                         if flag != .imageBlurry && flag != .trackingLimited, let count = report.warningCounts[flag] {
@@ -186,7 +153,7 @@ struct ReviewView: View {
                         ForEach(report.retakes) { photo in
                             Button { selection = photo } label: {
                                 HStack(spacing: 10) {
-                                    Thumb(url: project.folder.appending(path: photo.thumbnail))
+                                    GalleryThumbnail(photo: photo, folder: project.folder)
                                         .frame(width: 48, height: 48).clipShape(.rect(cornerRadius: 6))
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text("Foto \(photo.number) · \(photo.lens.title(on: s.device))")
@@ -235,7 +202,7 @@ struct ReviewView: View {
             if area.missing > 0 {
                 Label("Zuerst die rot markierten Flächen fotografieren.", systemImage: "viewfinder")
             } else if area.weak > 0 {
-                Label("Gelbe Flächen von weiteren Seiten fotografieren.", systemImage: "viewfinder")
+                Label("Gelbe Stellen aus anderen Winkeln mit mehr gemeinsamen Details fotografieren.", systemImage: "viewfinder")
             } else {
                 Label("Gemessene Flächen gut erfasst. Verdeckte Seiten prüfen.", systemImage: "checkmark.circle")
             }
@@ -272,28 +239,6 @@ struct ReviewView: View {
         }
     }
 
-    private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], spacing: 4) {
-            ForEach(s.photos.filter { !warningsOnly || !$0.reviewFlags.isEmpty }.reversed()) { p in
-                Button { selection = p } label: {
-                    Color.clear.aspectRatio(1, contentMode: .fit)
-                    .overlay { Thumb(url: project.folder.appending(path: p.thumbnail)) }
-                    .clipped()
-                    .overlay(alignment: .bottomLeading) { Text("\(p.number)").font(.caption2.bold()).padding(3).background(.black.opacity(0.6)) }
-                    .overlay { if !p.reviewFlags.isEmpty { Rectangle().stroke(.orange, lineWidth: 2) } }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(label(p))
-                .accessibilityHint("Standort anzeigen")
-            }
-        }
-        .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
-    }
-
-    private func label(_ p: PhotoRecord) -> String {
-        p.reviewFlags.isEmpty ? "Foto \(p.number)" : "Foto \(p.number), bitte prüfen. " + p.reviewFlags.map(\.title).joined(separator: ", ")
-    }
-
     private struct Group { var name: String; var count: Int }
     private var groups: [Group] {
         Dictionary(grouping: s.photos, by: \.group).map { Group(name: $0.key, count: $0.value.count) }.sorted { $0.name < $1.name }
@@ -318,6 +263,59 @@ struct ReviewView: View {
             do { zip = try await makeZip(folder) } catch { status = error.localizedDescription }
             working = false
         }
+    }
+}
+
+struct PhotoDetail: View {
+    let photo: PhotoRecord
+    let session: ScanSession
+    let folder: URL
+    let coverage: SurfaceCoverage?
+
+    var body: some View {
+        let ring = photo.segment == session.segment ? ProjectReview(session).ring : nil
+        List {
+            GalleryPreview(photo: photo, folder: folder)
+            Label(photo.overlap?.title ?? "Überlappung nicht geprüft", systemImage: "photo.on.rectangle")
+            Section {
+                SceneMapView(photos: session.photos.filter { $0.segment == photo.segment }, current: photo.pose,
+                             currentLens: photo.lens, ring: ring,
+                             surface: photo.segment == session.segment ? (coverage?.mapPoints(in: ring) ?? []) : [],
+                             interactive: true)
+                    .frame(height: 270).listRowInsets(EdgeInsets())
+            } footer: {
+                Text("Weiß zeigt Standort und Blickrichtung von Foto \(photo.number) in Abschnitt \(photo.segment).")
+                if photo.segment != session.segment { Text("Die Flächen sind nur für den aktuellen Abschnitt gespeichert.") }
+            }
+            LabeledContent("Standort", value: photo.poseIsExact ? "Gemessen" : "Geschätzt")
+            if let issue = photo.rawPositionIssue {
+                Label(issue.title, systemImage: "location.slash").foregroundStyle(.orange)
+            }
+            if let check = photo.sharpness {
+                Label(check.title, systemImage: "viewfinder")
+                    .foregroundStyle(check.isBlurry ? Color.orange : Color.secondary)
+            }
+            if !photo.countsForCoverage {
+                Text("Dieses Foto zählt nicht zur Abdeckung.").font(.footnote)
+            }
+            LabeledContent(photo.lens.title(on: session.device), value: "\(photo.uprightIntrinsics.width) × \(photo.uprightIntrinsics.height)")
+            LabeledContent("Ziel", value: exposure(photo.wantedTime, photo.wantedISO, photo.wantedAperture))
+            LabeledContent("Datei", value: exposure(photo.time, photo.iso, photo.aperture))
+            ForEach(PhotoFlag.allCases.filter {
+                photo.reviewFlags.contains($0) && !($0 == .trackingLimited && photo.rawPositionIssue != nil)
+                    && !($0 == .imageBlurry && photo.sharpness != nil)
+            }, id: \.self) {
+                Label($0.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .navigationTitle("Foto \(photo.number)")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func exposure(_ time: Double?, _ iso: Double?, _ aperture: Double?) -> String {
+        let t = time.flatMap { $0 > 0 ? Theme.shutter($0) : nil } ?? "–"
+        let i = iso.map { String(Int($0.rounded())) } ?? "–"
+        return "\(t) · ISO \(i) · \(aperture.map(Theme.aperture) ?? "–")"
     }
 }
 

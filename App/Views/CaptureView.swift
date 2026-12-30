@@ -89,14 +89,14 @@ struct CaptureHUD: View {
                     HStack(spacing: 14) {
                         Spacer()
                         VStack { Spacer(); lenses }.padding(.bottom, 14)
-                        VStack(spacing: 20) { undo; shutter; more }
+                        VStack(spacing: 20) { gallery; shutter; more }
                     }
                     .padding(.trailing, 14)
                 } else {
                     VStack(spacing: 14) {
                         Spacer()
                         lenses
-                        HStack { undo.frame(maxWidth: .infinity); shutter; more.frame(maxWidth: .infinity) }
+                        HStack { gallery.frame(maxWidth: .infinity); shutter; more.frame(maxWidth: .infinity) }
                     }
                     .padding(.bottom, 14)
                 }
@@ -104,6 +104,9 @@ struct CaptureHUD: View {
             }
         }
         .sheet(isPresented: $model.viewingOptions) { CaptureOptions(model: model).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $model.viewingGallery) {
+            PhotoGallery(session: model.session, folder: model.folder, coverage: model.coverage)
+        }
         .sheet(isPresented: $model.viewingMap) { LiveMapView(model: model) }
     }
 
@@ -229,9 +232,9 @@ struct CaptureHUD: View {
             VStack(spacing: 5) {
                 let area = model.surfaceArea
                 HStack {
-                    Label("Auf Fotos", systemImage: "square.dashed")
+                    Label("Fläche", systemImage: "square.dashed")
                     Spacer()
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2).padding(.trailing, 24)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption2)
                 }
                 .font(.caption.weight(.medium))
                 if area.total > 0 {
@@ -244,25 +247,27 @@ struct CaptureHUD: View {
                     } else if area.missing > 0 {
                         Text(AreaLabel.format(area.missing) + " ohne Foto")
                     } else if area.weak > 0 {
-                        Text("Weitere Winkel nötig").foregroundStyle(.yellow)
+                        Text("Weitere Fotos nötig").foregroundStyle(.yellow)
                     } else {
-                        Text("Gesehene Flächen gut").foregroundStyle(Theme.accent)
+                        Text("Flächen bestätigt").foregroundStyle(Theme.accent)
                     }
                 } else {
                     Text("Warte auf LiDAR …")
+                }
+                if let last = model.session.photos.last, last.segment == model.session.segment,
+                   let result = last.overlap, result != .first {
+                    Divider().overlay(Color.white.opacity(0.35))
+                    Label(result.connected ? "Details erkannt" :
+                          (result == .noMatch ? "Mehr Überlappung" : "Details unklar"),
+                          systemImage: result.connected ? "photo.on.rectangle" : "exclamationmark.triangle")
+                        .foregroundStyle(result.connected ? Color.white : .yellow)
+                        .accessibilityLabel(result.title)
                 }
             }
             .font(.caption.monospacedDigit())
             .frame(width: 158)
             .padding(8)
             .background(.black.opacity(0.65), in: .rect(cornerRadius: 16))
-            .overlay(alignment: .topTrailing) {
-                Text("\(model.session.photos.count)").font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Theme.accent, in: .capsule).foregroundStyle(.black)
-                    .offset(x: 6, y: -6)
-                    .accessibilityLabel("\(model.session.photos.count) Fotos im Projekt")
-            }
         }
         .buttonStyle(.plain)
         .disabled(model.phase != .live || model.busy)
@@ -340,17 +345,12 @@ struct CaptureHUD: View {
         .accessibilityLabel("Auslösen")
     }
 
-    private var undo: some View {
-        Button("Letztes Foto löschen", systemImage: "trash") { model.confirmingDeletion = true }
-            .confirmationDialog("Letztes Foto endgültig löschen?", isPresented: $model.confirmingDeletion, titleVisibility: .visible) {
-                if let photo = model.session.activePhotos.last {
-                    Button("Foto \(photo.number) löschen", role: .destructive) { model.undoLast() }
-                }
-                Button("Abbrechen", role: .cancel) {}
-            }
-            .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
-            .frame(width: 50, height: 50).background(.black.opacity(0.55), in: .circle)
-            .disabled(model.session.activePhotos.isEmpty || model.busy || model.phase != .live)
+    private var gallery: some View {
+        Button { model.viewingGallery = true } label: {
+            GalleryButtonLabel(session: model.session, folder: model.folder)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isTakingPhoto || model.session.photos.isEmpty)
     }
 
     private var more: some View {
@@ -420,7 +420,7 @@ struct CaptureOptions: View {
                         }
                     }
                 } header: { Text("Anzeige im Raum") } footer: {
-                    Text("Rot braucht ein erstes Foto, Gelb weitere Blickwinkel. „Alle“ zeigt gut fotografierte Flächen in Grün. Die Farben erscheinen nur im Sucher.")
+                    Text("Rot braucht ein erstes brauchbares Foto. Gelb braucht weitere Blickwinkel oder gemeinsame Bilddetails. Grün bestätigt beides. Die Farben bleiben im Sucher.")
                 }
                 Section {
                     if let r = model.lock {
@@ -438,6 +438,19 @@ struct CaptureOptions: View {
                     if let toast = model.toast { Text(toast.text).foregroundStyle(Theme.color(toast.level)) }
                 }
                 .disabled(model.phase != .live || model.busy)
+                if let photo = model.session.activePhotos.last {
+                    Section {
+                        Button("Letztes Foto löschen", systemImage: "trash", role: .destructive) {
+                            model.confirmingDeletion = true
+                        }
+                        .disabled(model.busy || model.phase != .live)
+                        .confirmationDialog("Foto \(photo.number) endgültig löschen?",
+                                            isPresented: $model.confirmingDeletion, titleVisibility: .visible) {
+                            Button("Foto \(photo.number) löschen", role: .destructive) { model.undoLast() }
+                            Button("Abbrechen", role: .cancel) {}
+                        }
+                    }
+                }
                 Section("Tipp für \(model.session.preset.title)") { Text(model.session.preset.guide).font(.callout) }
             }
             .cameraEditor(model, light: model.session.light)

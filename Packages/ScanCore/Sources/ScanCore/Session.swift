@@ -127,6 +127,7 @@ public struct PhotoRecord: Sendable, Codable, Hashable, Identifiable {
     public var depth: DepthSummary?
     public var blurPixels: Double?
     public var sharpness: SharpnessCheck?
+    public var overlap: PhotoOverlap?
     public var rawPositionIssue: RawPositionIssue?
     public var flags: Set<PhotoFlag>
 

@@ -25,8 +25,8 @@ struct CoverageView: View {
                     .font(.headline.monospacedDigit())
                 AreaBar(area: area).frame(height: 10)
                 row("Noch kein Foto", .red, area.missing)
-                row("Weitere Winkel nötig", .yellow, area.weak)
-                row("Gut fotografiert", .green, area.good)
+                row("Weitere Fotos nötig", .yellow, area.weak)
+                row("Durch Fotos bestätigt", .green, area.good)
                 if area.atLimit {
                     Label("Karte voll. Für weitere Flächen eine neue Aufnahme starten.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.yellow)
@@ -38,7 +38,7 @@ struct CoverageView: View {
             Text(ring == nil ? "Erkannte Oberfläche" : "Oberfläche am Motiv")
         } footer: {
             Text("LiDAR schätzt die Oberfläche im aktuellen Abschnitt. Verdeckte oder noch nicht gesehene Stellen fehlen. Gelb und Grün zählen als fotografiert. Unsichere Fotos zählen nicht.")
-            Text("Grün braucht fünf Fotos aus mindestens drei Richtungen. RAW-Standorte sind geschätzt.")
+            Text("Grün braucht fünf Fotos aus mindestens drei Richtungen und gemeinsame Bilddetails an dieser Stelle. Glatte Flächen können gelb bleiben. RAW-Standorte sind geschätzt.")
             if ring != nil { Text("Die Auswahl am Motiv kann Teile des Hintergrunds enthalten.") }
         }
         if let ring {
